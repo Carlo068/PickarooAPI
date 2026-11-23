@@ -236,7 +236,7 @@ npm run dev            # Vite on :5173, VITE_GRAPHQL_URL=http://localhost:4000/
 ./gradlew :app:installDebug
 ```
 
-Each service needs its `.env` as described in `PickarooAPI/README.md` §10 (`JWT_SECRET`, Mongo URI with the Compose password, `SEED=true` the first time).
+Each service needs its `.env` as described in `PickarooAPI/README.md`, section "Arrancar en local con Docker" (`JWT_SECRET`, Mongo URI with the Compose password, `SEED=true` the first time).
 
 ---
 

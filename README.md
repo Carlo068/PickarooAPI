@@ -1,1539 +1,171 @@
 # PickarooAPI
 
-Backend GraphQL de Pickaroo, un **marketplace**: cada sucursal (`Store`) es un negocio independiente con su propio catálogo de productos y paquetes, su stock y su política de reparto; las categorías son globales y las comparten todas. La API administra el catálogo de cada sucursal, usuarios, listas de compra y pedidos con recogida o entrega a domicilio, siempre de una sola sucursal por carrito y por pedido. La implementación incluye datos de demostración de dos negocios: CARNYFRUT Centro (productos para carne asada y parrilladas) y Frutería La Huerta.
+Pickaroo es un **marketplace** de tiendas de barrio: cada sucursal es un negocio con su propio catálogo, su stock y su costo de envío. Esta API GraphQL es el backend de la app Android y del dashboard web: catálogo, carrito, pedidos para recoger o a domicilio, reparto, roles y una bitácora de auditoría. Trae datos de demostración de dos negocios: CARNYFRUT Centro y Frutería La Huerta.
 
-El componente principal es **`services/mongoAPI`**: contiene las reglas de negocio, los modelos documentales de MongoDB y las operaciones de la API. **Apollo Gateway** publica un punto de entrada unificado, **Redis Stack** guarda las sesiones de inicio de sesión (JWT), el carrito, la última ubicación del repartidor (`driver-location`) y una copia de lectura de productos y usuarios. **Neo4j** guarda el grafo de roles, permisos, sucursales del personal y menús (RBAC). Cada acción relevante se publica en **RabbitMQ** y **`services/auditAPI`** la persiste en **ScyllaDB** como bitácora de auditoría inmutable.
+![Arquitectura: el Gateway, los dos subgrafos, las cinco bases de datos y la cola de auditoría](docs/diagramas/arquitectura.png)
 
+> ¿Vas a cambiar el código? Lee [CONTEXT.md](CONTEXT.md): explica todo el proceso, el modelo de datos, las reglas y las convenciones. Este README solo explica cómo arrancar, probar y publicar la API.
 
-> **¿Vas a tomar el relevo del proyecto?** Empieza por [docs/handover/HANDOVER.md](docs/handover/HANDOVER.md): cómo levantar los tres repositorios (API, dashboard y app Android), las reglas de trabajo, el estado de cada tarea, lo que sigue y los problemas conocidos. El plan entre repositorios está en [docs/handover/WORKSPACE-PLAN.md](docs/handover/WORKSPACE-PLAN.md).
+## Qué hay dentro
 
-## 1. Arquitectura y componentes
-
-```mermaid
-flowchart LR
-  Cliente[Cliente GraphQL] --> Gateway[Apollo Gateway\nlocalhost:4000]
-  Gateway --> API[mongoAPI\nlocalhost:4001]
-  API --> Dominio[Reglas de dominio\ndomain/entities.js]
-  API --> Mongoose[Modelos Mongoose]
-  Mongoose --> Mongo[(MongoDB\nDocker:27017)]
-  API --> Redis[(Redis Stack\nDocker:6379)]
-  API --> Neo4j[(Neo4j\nDocker:7687)]
-  API -- eventos --> Rabbit[RabbitMQ\nDocker:5672]
-  Rabbit --> Audit[auditAPI\nlocalhost:4003]
-  Gateway --> Audit
-  Audit --> Scylla[(ScyllaDB\nDocker:9042)]
-```
-
-| Componente | Responsabilidad |
+| Pieza | Para qué sirve |
 |---|---|
-| Apollo Gateway | Componer los subgrafos `pickaroo` y `auditoria`, y reenviarles el JWT, la IP y el User-Agent del cliente. |
-| mongoAPI | Ejecutar consultas y mutaciones, coordinar validaciones, persistir documentos y publicar eventos. |
-| Dominio | Encapsular reglas de productos, paquetes, inventario, precios, descuentos, entrega y estados de pedidos. |
-| Mongoose | Definir tipos, restricciones, subdocumentos, referencias e índices de MongoDB. |
-| MongoDB | Almacenar las colecciones del negocio y ejecutar los pipelines analíticos. |
-| Redis Stack | Sesiones activas del JWT (con sus permisos), carrito, cotizaciones, la última ubicación del repartidor (`driver-location`) y caché de lectura (Redis OM) de productos y usuarios. |
-| Neo4j | Roles, herencia de roles, permisos, sucursales asignadas al personal y menú de navegación (RBAC). |
-| RabbitMQ | Cola durable `eventos-seguridad` con los eventos de auditoría y de seguridad que publica mongoAPI. |
-| auditAPI | Consumir la cola, escribir la bitácora en ScyllaDB y exponer sus consultas (permiso `audit:view`). |
-| ScyllaDB | Bitácora inmutable de seguridad, administración, catálogo y órdenes. |
-
-El Gateway, mongoAPI y auditAPI son procesos Node.js ejecutados en el equipo anfitrión. El archivo Compose levanta MongoDB, RabbitMQ, Redis Stack, Neo4j y ScyllaDB, no los procesos Node.js.
-
-El plan de diseño de roles y bitácora está en [docs/PLAN-neo4j-scylladb.md](docs/PLAN-neo4j-scylladb.md).
-
-### Estructura del repositorio
-
-```text
-PickarooAPI/
-├── README.md
-├── package.json
-├── docker-compose.yml
-├── render.yaml                   Blueprint de Render (sección 15)
-├── schema/
-│   └── api.graphql               esquema para clientes (generado, no editar)
-├── scripts/
-│   ├── package.json
-│   ├── build-schema.js           npm run schema:build / schema:check
-│   ├── build-rbac-script.js      npm run rbac:script / rbac:check
-│   ├── init-rbac.cql             catálogo RBAC para cypher-shell (generado, no editar)
-│   ├── start.js                  npm start: los tres procesos en producción
-│   └── supervisor.js             arranca/detiene los procesos (si uno muere, sale con error)
-├── test/
-│   └── integration/              npm run test:integration (contra el Compose)
-├── docs/
-│   └── PLAN-neo4j-scylladb.md
-├── gateway/
-│   ├── package.json
-│   ├── .env.example
-│   ├── config.js                 puertos, subgrafos y CORS desde el entorno
-│   └── index.js
-└── services/
-    ├── auditAPI/                 bitácora: RabbitMQ → ScyllaDB + consultas GraphQL
-    │   ├── package.json
-    │   ├── .env.example
-    │   └── src/
-    │       ├── index.js
-    │       ├── schema.graphql
-    │       ├── auth.js           JWT + sesión de Redis (permiso audit:view)
-    │       ├── worker-auditoria.js worker de RabbitMQ → ScyllaDB
-    │       ├── scylla-options.js opciones de conexión a ScyllaDB desde el entorno
-    │       └── scylla.js         keyspace, tablas y consultas CQL
-    └── mongoAPI/
-        ├── package.json
-        ├── .env.example
-        └── src/
-            ├── index.js
-            ├── migrate.js        npm run migrate (migraciones sin arrancar la API)
-            ├── auth.js
-            ├── schema.graphql
-            ├── domain/
-            │   ├── entities.js
-            │   ├── errors.js     catálogo de códigos de error y DomainError
-            │   ├── access.js     roles, permisos, rutas, menús y reglas de acceso
-            │   ├── refresh-tokens.js  forma, hash y vencimiento de los refresh tokens
-            │   ├── driver-location.js  coordenadas válidas, punto guardado y su vista (ubicación del repartidor)
-            │   └── migrations.js decisiones puras de las migraciones de datos
-            └── infrastructure/
-                ├── neo4j.js
-                ├── migrations.js migraciones de datos (MongoDB)
-                ├── rbac-graph.js catálogo RBAC en Neo4j (bootstrapRbac) y administración de roles
-                ├── rbac.service.js  validarAccesoRuta y obtenerMenuUsuario (consultas de lectura)
-                ├── events.js     productor de eventos de auditoría
-                ├── format-error.js  errores de dominio/Mongoose → extensions.code
-                ├── redis-om.js
-                ├── entity-cache.js
-                ├── cart-store.js
-                ├── quote-store.js
-                ├── refresh-store.js  refresh tokens en Redis (rotación y revocación atómicas, Lua)
-                ├── location-store.js  última ubicación del repartidor en Redis (escritura atómica, Lua)
-                ├── recent-orders.js
-                ├── passwords.js
-                ├── seed.js
-                └── models/
-                    ├── index.js
-                    ├── helpers.js
-                    ├── location.js
-                    ├── user.js
-                    ├── category.js
-                    ├── product.js
-                    ├── package.js
-                    ├── store.js
-                    ├── order.js
-                    └── shopping-list.js
-```
-
-Los archivos `.env` son configuración local y están excluidos de Git.
-
-## 2. Responsabilidades de mongoAPI
-
-### Contrato GraphQL: `src/schema.graphql`
-
-El SDL define los tipos de salida, los inputs, los enums y las operaciones disponibles. Utiliza Apollo Federation 2.3 y declara entidades con `@key(fields: "id")` para `User`, `Category`, `Product`, `Package`, `Store` y `Order`.
-
-El cliente puede solicitar los campos que necesita, incluyendo relaciones como la categoría de un producto o el contenido de un paquete. El esquema también incorpora:
-
-- `DateTime`: fechas serializadas como cadenas ISO-8601.
-- `ItemType`: `PRODUCT` y `PACKAGE`; indica qué referencia una partida. Se calcula, no se guarda.
-- `Unit`: `UNIDAD`, `KG` y `LITRO`.
-- `OrderMode`: `PICKUP` y `DELIVERY`.
-- `UserRole`: `CUSTOMER`, `STAFF`, `DELIVERY`, `MANAGER` y `ADMIN`.
-- `OrderStatus`: estados del ciclo de vida del pedido.
-
-Los importes se exponen como `Float` en **pesos mexicanos**, no como centavos enteros. Las cantidades de carrito, paquete y stock son enteros; por ejemplo, `quantity: 2` de un producto con `unit: KG` representa dos kilogramos. El contrato actual no admite `quantity: 0.5`.
-
-### Dominio: `src/domain/entities.js`
-
-La capa de dominio no importa Mongoose ni Apollo. Sus clases `Product` y `Package` (con el `storeId` de su sucursal) y sus funciones centralizan las siguientes reglas:
-
-| Elemento | Función |
-|---|---|
-| `assertProductPersistable` | Exigir nombre válido, precio positivo y stock entero no negativo. |
-| `assertPackagePersistable` | Exigir nombre, precio positivo y entre 2 y 40 productos distintos con cantidades enteras positivas. |
-| `assertPackageSameStore` | Exigir que todos los productos de un paquete sean de su sucursal (`PACKAGE_STORE_MISMATCH`). |
-| `linesStoreId` | Obtener la sucursal de una cotización u orden a partir de sus partidas (`MIXED_STORES`, `STORE_MISMATCH`, `ITEM_WITHOUT_STORE`). |
-| `cartStoreId` / `assertCartAccepts` | Obtener la sucursal de un carrito y rechazar artículos de otra (`CART_STORE_MISMATCH`). |
-| `Package.availableStock` | Calcular cuántos paquetes completos alcanzan con el stock de sus productos. |
-| `Package.alaCarteTotal` / `savings` | Comparar el precio fijo del paquete con su contenido comprado por separado. |
-| `stockDemand` | Sumar cuánto de cada producto consume una compra, sea suelto o dentro de paquetes. |
-| `bestDiscountPercent` | Seleccionar el mayor porcentaje entre los descuentos vigentes. |
-| `applyDiscount` | Calcular el precio unitario después del descuento. |
-| `priceOrder` | Construir las partidas históricas, validar stock consolidado y calcular subtotal, descuento, envío y total. |
-| `deliveryFee` | Determinar el costo de entrega según la sucursal de los artículos y su umbral de envío gratuito. |
-| `assertTransition` | Validar cambios de estado del pedido. |
-| `buildOrderNumber` | Generar un número con formato `PK-AAAAMMDD-SUFIJO`. |
-
-`round2` y `sumMoney` redondean los importes a dos decimales usando `Number`. Este comportamiento es distinto del cálculo en centavos con aritmética entera de HITO1.
-
-### Persistencia: `src/infrastructure/models/`
-
-Hay un archivo por modelo (`user.js`, `category.js`, `product.js`, `package.js`, `store.js`, `order.js`, `shopping-list.js`). `helpers.js` reúne las funciones de definición compartidas (`text`, `money`, `integer`, `ref`, `choice`…), `location.js` define la ubicación reutilizada por usuarios, sucursales y órdenes, y `index.js` exporta los modelos y la lista `models`. El resto de la aplicación importa siempre desde `infrastructure/models/index.js`.
-
-Los modelos invocan las reglas del dominio cuando corresponde y agregan validaciones de estructura: textos con límites y `trim`, cantidades enteras, mínimos numéricos, valores enumerados, fechas y arreglos acotados.
-
-Todos los esquemas principales habilitan `timestamps`, que genera `createdAt` y `updatedAt`, y `optimisticConcurrency` para las operaciones de guardado de documentos. Esto no equivale a una transacción entre varias colecciones.
-
-### Coordinación y arranque: `src/index.js`
-
-El proceso del servicio realiza estas acciones:
-
-1. Carga las variables de entorno y lee el SDL desde disco.
-2. Espera la conexión con MongoDB antes de iniciar la API.
-3. Ejecuta `syncIndexes()` para cada modelo. Los errores de índices se registran como advertencias y no detienen por sí mismos el arranque.
-4. Ejecuta las migraciones de datos (idempotentes, ver "Migración al marketplace" en la sección 3). Un fallo se registra y no detiene el arranque.
-5. Conecta con Redis (espera hasta 3 segundos; si no responde, sigue reintentando en segundo plano).
-6. Conecta con Neo4j y crea/actualiza el catálogo RBAC y las sucursales; si no responde, reintenta cada 10 segundos.
-7. Intenta conectar con RabbitMQ y declarar la cola de eventos.
-8. Construye y publica el subgrafo con Apollo Server; el contexto de cada petición valida el JWT.
-9. Si `SEED=true`, ejecuta la carga de demostración después de que el servidor empieza a escuchar (siempre después de las migraciones).
-
-`syncIndexes()` puede crear o eliminar índices para alinearlos con los esquemas. El inicio del servicio no es, por tanto, una operación estrictamente de solo lectura sobre la base.
-
-### Redis: caché de lectura y sesiones
-
-MongoDB sigue siendo la fuente de verdad. Redis Stack (RedisJSON + RediSearch) se usa de dos formas:
-
-| Uso | Claves | TTL | Archivo |
-|---|---|---|---|
-| Sesiones del JWT | `session:<jti>` (JSON: usuario, rol, permisos, sucursales) | `JWT_TTL_SECONDS` (3600) | `auth.js` |
-| Índice de sesiones | `user:<userId>:sessions` (SET de `jti`) | igual que la sesión | `auth.js` |
-| Refresh tokens | `refresh:<hash>` (JSON: `userId`, `familyId`, `createdAt`, `expiresAt`); `<hash>` es el SHA-256 del token, que nunca se guarda | `REFRESH_TTL_SECONDS` (30 días), completo en cada canje | `refresh-store.js` |
-| Refresh tokens ya canjeados | `refresh:spent:<hash>` (JSON: `familyId`, `userId`) | `REFRESH_TTL_SECONDS` desde el canje (lo que le queda a la familia) | `refresh-store.js` |
-| Ventana de gracia de un canje | `refresh:grace:<hash>` (JSON: `userId`, `familyId`, `jti`, `iat`, `nonce`); ni el token canjeado ni su sucesor | `REFRESH_REUSE_GRACE_SECONDS` (10 s) | `refresh-store.js` |
-| Familia (un dispositivo) | `refresh-family:<familyId>` (hash del token vigente) y `refresh-family:<familyId>:sessions` (SET de `jti` que abrió la familia; cada canje quita hasta 10 de sesiones ya vencidas) | `REFRESH_TTL_SECONDS`, se renueva en cada canje | `refresh-store.js` |
-| Índice de familias | `user:<userId>:refresh-families` (SET de `familyId`) | `REFRESH_TTL_SECONDS`, se renueva en cada login o canje | `refresh-store.js` |
-| Caché de productos (Redis OM, JSON) | `Product:<id>` | 120 s (`CACHE_TTL_PRODUCT`) | `entity-cache.js` |
-| Caché de usuarios (Redis OM, JSON) | `User:<id>` | 3600 s (`CACHE_TTL_USER`) | `entity-cache.js` |
-| Carrito | `cart:<userId>` (HASH `p:<productId>` / `k:<packageId>` → cantidad; una sola sucursal, la de sus partidas) | 7 días, se renueva con cada cambio | `cart-store.js` |
-| Cotizaciones | `quote:<uuid>` (JSON con partidas, envío y total) | 15 min | `quote-store.js` |
-| Pedidos recientes | `user:<userId>:orders:recent` (LIST de ids, máx. 20) | 24 h | `recent-orders.js` |
-| Ubicación del repartidor (`driver-location`) | `driver:loc:<orderId>` (JSON `{ lat, lng, at, seq }`: solo el último punto de la orden; `at` y `seq` con la hora de Redis) | `DRIVER_LOCATION_TTL_SECONDS` (600 s; de 1 a 86400), se renueva con cada punto guardado; se borra al entregar o cancelar | `location-store.js` |
-
-#### Carrito y cotizaciones: precios que cambian y productos que desaparecen
-
-- **El carrito no guarda precios**, solo ids y cantidades. Cada lectura (`cart`) lo contrasta con el catálogo actual de MongoDB (`reconcileCart` en el dominio). Un cambio de precio se ve al instante, y lo que ya no se puede comprar aparece en `unavailable` con su motivo (`DELETED`, `INACTIVE`, `OUT_OF_STOCK`, `INSUFFICIENT_STOCK`, `OTHER_STORE`) en lugar de cobrarse. Desactivar o borrar un producto no exige recorrer los carritos.
-- **Un carrito es de una sola sucursal.** No se guarda aparte: es la de sus partidas (`Cart.store`, null si está vacío). `addToCart` (y `setCartItemQuantity` con una partida nueva) rechaza un artículo de otra sucursal con `CART_STORE_MISMATCH` (`cartStoreId`, `itemStoreId`); el cliente ofrece "vaciar el carrito y agregar" (`clearCart` y de nuevo `addToCart`). El argumento `storeId` de `cart` es solo una pista: si no es la sucursal del carrito, `STORE_MISMATCH`. Un carrito que ya mezclaba sucursales (anterior al marketplace) se queda con la sucursal de la pista o, sin pista, con la que tiene más partidas; las demás aparecen en `unavailable` con `OTHER_STORE`. La comprobación al agregar no es atómica entre dos peticiones simultáneas; si se colara una mezcla, la lectura la reporta como `OTHER_STORE`.
-- **Una cotización y una orden son de una sola sucursal**: la de sus artículos. `QuoteInput.storeId`, `CreateOrderInput.storeId` y `CheckoutCartInput.storeId` son pistas opcionales: si no coinciden, `STORE_MISMATCH` (`expectedStoreId`, `itemsStoreId`); artículos de varias sucursales, `MIXED_STORES` (`storeIds`). El costo de envío y el umbral de envío gratis son los de esa sucursal.
-- **Una cotización no congela el precio**: es el total que el cliente vio. `quoteOrder` y `cart` devuelven `quoteId`. Si se manda en `createOrder` o `checkoutCart`, la compra se recalcula contra MongoDB y se compara (`assertQuoteStillValid`):
-  - precios, descuentos, envío o total distintos → `PRICE_CHANGED`;
-  - otros productos, cantidades, sucursal o modo → `QUOTE_MISMATCH`;
-  - cotización vencida o ya usada → `QUOTE_EXPIRED`.
-
-  En los tres casos el error trae `extensions.newQuote` (con su propio `quoteId`) para que el cliente confirme el total nuevo. Cada cotización se usa una sola vez. Sin `quoteId` la orden se cobra al precio actual, como antes.
-- **`checkoutCart`** compra el carrito del usuario autenticado. Si alguna partida no está disponible se rechaza con `CART_HAS_UNAVAILABLE_ITEMS` (y la lista en `extensions.unavailable`); el carrito se vacía solo cuando la orden se creó.
-- **Pedidos recientes** (`recentOrders`): Redis guarda solo los ids; estado e importes se leen de MongoDB. Si la lista no existe se reconstruye desde MongoDB, y una orden nueva entra al inicio solo si la lista ya existe (`LPUSHX`), así nunca queda incompleta.
-- Sin Redis: el carrito responde `SERVICE_UNAVAILABLE`; `quoteOrder` sigue cotizando pero sin `quoteId`; `recentOrders` lee de MongoDB. Al reconectar se vacían los cachés y las listas de pedidos recientes, pero **no** los carritos ni las cotizaciones (son estado, no copias).
-
-- **Lectura (cache-aside):** `product(id)`, `User`, `Order.user`, `ShoppingList.user`, `me` y los campos `product` de partidas y paquetes consultan primero Redis; si no está la copia, leen de MongoDB y la guardan con TTL. Los listados (`products`, `users`, `packages`…) van directo a MongoDB.
-- **Escritura de productos:** cualquier cambio (`updateProduct`, `setProductStock`, descuentos…) y cada compra o cancelación que mueve el stock **borra** la copia. La siguiente lectura trae el dato nuevo.
-- **Escritura de usuarios:** *write-through*. Tras guardar en MongoDB se escribe la copia ya actualizada.
-- **Lo que decide un cobro nunca sale del caché.** `createOrder` y `quoteOrder` calculan precios, descuentos y stock contra MongoDB, así que un cambio de precio aplica de inmediato a las compras aunque alguna copia tardara en expirar.
-- **Seguridad:** el `passwordHash` no se cachea (el campo es `select: false` y la vista que se guarda no lo incluye).
-- **Redis caído:** las lecturas siguen funcionando desde MongoDB; `login`, `refreshToken`, `assignRole`, `assignUserToStore` y `removeUserFromStore` responden `SERVICE_UNAVAILABLE` (`service: SESSIONS`) y los tokens existentes dejan de aceptarse hasta que Redis vuelva (las sesiones no se pueden verificar). Si Redis se cae a mitad de un canje, de `logout` o de `logoutAllDevices`, la respuesta también es `SERVICE_UNAVAILABLE` (`SESSIONS`), no un error interno: el cliente conserva su refresh token y reintenta. Con Redis caído por completo, `reportDriverLocation` y `driverLocation` responden `UNAUTHENTICATED` (el contexto no puede verificar la sesión, como en cualquier otra operación autenticada); `SERVICE_UNAVAILABLE` con `service: LOCATION` aparece solo si Redis falla a mitad de esas operaciones (y en el campo `Order.driverLocation`). Entregar o cancelar una orden sigue funcionando: la ubicación se borra sin esperarla y, si no se pudo, al vencer su TTL. Al conectar (o reconectar) se vacían `Product:*` y `User:*` para no servir copias de cambios hechos mientras Redis o la app estaban caídos.
-- `CACHE_DEBUG=true` imprime cada `HIT`, `MISS`, `SAVE` y `DEL`.
-
-La interfaz **RedisInsight** (`http://localhost:8001`) permite inspeccionar estas claves.
-
-### Autenticación: `src/auth.js`
-
-Autenticación híbrida **JWT + sesión activa en Redis**:
-
-1. `login(input: {email, password})` verifica la contraseña (scrypt, comparación en tiempo constante) y lee de Neo4j el rol, los permisos efectivos y las sucursales del usuario. Firma un JWT HS256 con `sub`, `name`, `email`, `role` y un `jti` único, y guarda `session:<jti>` en Redis con esos permisos y el mismo TTL. Devuelve también `access`, `menu` y un **refresh token** (`refreshToken`, `refreshExpiresIn`).
-2. Cada petición envía `Authorization: Bearer <token>`. El Gateway reenvía el encabezado al subgrafo, que valida la firma y la expiración **y** que `session:<jti>` siga existiendo. Los permisos salen de la sesión: una petición no consulta Neo4j.
-3. `logout` borra `session:<jti>`: el token deja de servir al instante, aunque no haya expirado.
-
-Correo inexistente, contraseña incorrecta y cuenta desactivada devuelven el mismo mensaje (`Credenciales inválidas.`); el motivo real queda en la bitácora.
-
-#### Refresh tokens: seguir con la sesión sin pedir la contraseña
-
-El token de acceso dura una hora (`JWT_TTL_SECONDS`). Para no pedir la contraseña cada hora, `login` entrega además un refresh token que dura 30 días (`REFRESH_TTL_SECONDS`). Es la credencial que la app Android guarda cifrada detrás de la huella (inicio de sesión biométrico) y que "Olvidar este dispositivo" revoca en el servidor.
-
-- **Opaco y de un solo uso.** Son 256 bits en base64url (43 caracteres), no un JWT: no lleva datos y solo sirve contra Redis. El del login es aleatorio; el de cada canje se deriva del canjeado (ver "Ventana de gracia"). Redis guarda únicamente su SHA-256 (`refresh:<hash>`); las búsquedas y comparaciones son por hash. El token nunca se registra en consola ni en la bitácora ni se cachea.
-- **Familia.** Cada `login` empieza una familia: un inicio de sesión en un dispositivo, la cadena de tokens que se rotan a partir de él. `refresh-family:<familyId>` apunta al token vigente y `refresh-family:<familyId>:sessions` lista los `jti` de las sesiones que abrió. `user:<userId>:refresh-families` indexa las familias del usuario.
-- **Rotación.** `refreshToken(token)` es pública (no lleva `Authorization`). Con un token vigente lo consume, entrega otro de la misma familia con 30 días completos (no los que le quedaban al anterior) y abre una sesión nueva igual que `login`: rol, permisos y sucursales se releen de Neo4j y el menú también. El token de acceso anterior sigue sirviendo hasta que vence o se cierra su sesión. Se registra `TOKEN_REFRESHED` (`familyId`, `jti` nuevo).
-- **Ventana de gracia (`REFRESH_REUSE_GRACE_SECONDS`, 10 s; 0 la desactiva).** En una red móvil la respuesta de un canje puede perderse después de que el servidor rotó, y dos partes de la app pueden canjear el mismo token a la vez. Durante la ventana, presentar el token recién canjeado devuelve **el mismo resultado** que obtuvo el canje ganador: el mismo refresh token sucesor, el mismo token de acceso y la misma sesión (no se emite otro). Se registra `TOKEN_REFRESHED` con `metadata.grace: true`. Solo aplica mientras el sucesor siga vigente: si ya se canjeó (el token presentado tiene dos rotaciones de atraso) o la familia se revocó, el caso sigue como se describe abajo.
-  - *Cómo se reentrega sin guardar el sucesor.* El sucesor no es aleatorio puro: es `HMAC-SHA256(clave = token canjeado, nonce)`, con un nonce aleatorio de 256 bits. El mismo script Lua que rota escribe `refresh:grace:<hash del canjeado>` con lo mínimo para repetir el resultado (`userId`, `familyId`, el `jti` de la sesión, el `iat` de su JWT y el nonce), con TTL igual a la ventana. En el reintento el servidor recalcula el sucesor con el token presentado y el nonce, comprueba que siga siendo el vigente de la familia y vuelve a firmar el JWT con el mismo `jti` e `iat` (HS256 es determinista: sale el mismo token). Alternativa descartada: guardar el sucesor en claro durante la ventana; quien leyera Redis (RedisInsight, un volcado RDB) se llevaría un refresh token vigente.
-  - *Compromiso.* Quien tenga el token canjeado puede obtener el sucesor durante la ventana: es exactamente lo que la ventana concede (el servidor no distingue al dueño que reintenta de un ladrón tan rápido). Fuera de ella el nonce ya no existe y el token canjeado no sirve para calcular nada; Redis solo tiene hashes y el nonce, que sin el token canjeado (que Redis no guarda) no sirve. Pasada la ventana, presentarlo es reutilización. Si el nombre o el correo del usuario cambian dentro de la ventana, el JWT reentregado lleva los datos nuevos (sigue siendo de la misma sesión). `expiresIn` y `refreshExpiresIn` repiten los del ganador, unos segundos más largos que lo que de verdad queda.
-- **Detección de reutilización.** Al rotar, el hash del token consumido queda marcado como usado (`refresh:spent:<hash>`, con la vida que le queda a la familia). Si alguien presenta un token ya usado fuera de la ventana de gracia y su familia sigue viva, el original fue copiado: se revoca **toda la familia** (el token vigente y todas las sesiones que abrió, la del login incluida), se responde `REFRESH_TOKEN_REUSED` y se registra `REFRESH_REUSED` (`SECURITY`, actor = el usuario del token, `metadata.familyId`; nunca el token). Si la familia ya no existe (`logout(refreshToken)`, `logoutAllDevices`, un cambio de acceso o una reutilización anterior), no hay nada que proteger: la respuesta es `INVALID_REFRESH_TOKEN` y solo se registra `REFRESH_FAILED`, sin alerta de robo.
-- **Atomicidad.** Comprobar y rotar es un script Lua en Redis (`infrastructure/refresh-store.js`): Redis lo ejecuta completo sin intercalar otros comandos. Si dos canjes del mismo token llegan a la vez, exactamente uno lo consume; el otro encuentra la marca de usado y, dentro de la ventana de gracia, recibe el mismo resultado que el ganador (sin la ventana contaría como reutilización). El token nuevo, la sesión nueva y el registro de gracia se escriben en el mismo script, así una revocación posterior siempre los alcanza. El script también quita del conjunto `refresh-family:<familyId>:sessions` (y de `user:<userId>:sessions`) hasta 10 `jti` cuyas sesiones ya vencieron, para que no crezca sin límite con un costo fijo por canje. `GETDEL` no bastaba (consume, pero la marca de usado se escribiría en otro paso y el perdedor podría leer "desconocido") y `WATCH/MULTI` exige una conexión aislada y reintentos. La revocación también es un script Lua. Los scripts arman claves a partir de lo que leen: sirven en el Redis de una instancia del Compose, no en Redis Cluster.
-- **Token desconocido, vencido o revocado, de una familia que ya no existe, o cuenta desactivada:** `INVALID_REFRESH_TOKEN` (no se distingue a propósito, como `INVALID_CREDENTIALS`); el motivo real queda en la bitácora como `REFRESH_FAILED`.
-- **Servicios caídos durante el canje:** sin Redis (o si falla a mitad), `SERVICE_UNAVAILABLE` con `service: SESSIONS`. Sin Neo4j la sesión nueva saldría sin permisos, así que el canje se rechaza **antes de rotar** con `SERVICE_UNAVAILABLE` y `service: RBAC` (se registra `RBAC_UNAVAILABLE`): el token sigue sin gastar y el cliente reintenta con el mismo. El `login` con Neo4j caído sí entra con permisos vacíos (ver "Neo4j caído").
-- **Cerrar sesión en un dispositivo:** `logout(refreshToken: "…")` borra la sesión actual y, si el refresh token es del mismo usuario, revoca su familia completa (token y sesiones): es "Olvidar este dispositivo" y la salida total. Sirve el token vigente o uno ya canjeado de la familia (la familia se encuentra por la marca de usado), por si el cliente se quedó con el anterior. Un token ajeno o desconocido se ignora; `logout` sin argumento solo cierra la sesión actual y deja vivo el refresh token (la app lo conserva para entrar con la huella).
-- **Cerrar sesión en todos los dispositivos:** `logoutAllDevices` (requiere sesión) revoca todas las familias y todas las sesiones del usuario y registra `SESSIONS_REVOKED` (`SECURITY`).
-- **Cambios de acceso:** `assignRole`, `assignUserToStore` y `removeUserFromStore` revocan, además de las sesiones, todas las familias del usuario: un refresh no puede revivir los permisos anteriores. Ver "Cambios de acceso inmediatos" para lo que pasa si Redis no responde.
-
-Qué esperar de `refreshToken`:
-
-| Caso | Respuesta |
-|---|---|
-| Token vigente | `AuthPayload` nuevo (otro refresh token y otra sesión) |
-| Reintento con el token recién canjeado, dentro de la ventana de gracia y con el sucesor sin canjear | El mismo `AuthPayload` que recibió el canje anterior |
-| Token ya canjeado, fuera de la ventana (o con el sucesor ya canjeado), de una familia viva | `REFRESH_TOKEN_REUSED` (se revoca la familia) |
-| Token ya canjeado de una familia revocada (cierre de sesión, cambio de acceso, reutilización anterior) | `INVALID_REFRESH_TOKEN` |
-| Token desconocido, mal formado, vencido o revocado; cuenta desactivada | `INVALID_REFRESH_TOKEN` |
-| Redis no disponible o falla a mitad del canje | `SERVICE_UNAVAILABLE`, `service: SESSIONS` (el token no se gasta, salvo que la rotación ya se haya hecho: entonces el reintento cae en la ventana de gracia) |
-| Neo4j no disponible | `SERVICE_UNAVAILABLE`, `service: RBAC` (el token no se gasta) |
-
-Qué deben hacer los clientes (Android y dashboard):
-
-1. Guardar el refresh token de forma segura (Android: cifrado con Android Keystore; detrás de la huella si el usuario activó el inicio biométrico) y reemplazarlo por el nuevo después de **cada** canje: el anterior deja de servir al terminar la ventana de gracia y presentarlo después cierra la sesión del dispositivo.
-2. Ante `UNAUTHENTICATED`, llamar a `refreshToken` una vez, guardar el par nuevo y reintentar la operación **una sola vez**.
-3. Si el canje no recibe respuesta (tiempo agotado, red caída), reintentarlo **con el mismo token** cuanto antes: dentro de la ventana de gracia el servidor devuelve el mismo resultado.
-4. Con `SERVICE_UNAVAILABLE` (`SESSIONS` o `RBAC`): **conservar el token** y reintentar con espera creciente (*backoff*). No borrar nada ni mandar al login.
-5. Con `INVALID_REFRESH_TOKEN` o `REFRESH_TOKEN_REUSED`: **borrar el token** (y el de acceso) e ir al login con contraseña. Lo mismo si el reintento de la operación vuelve a dar `UNAUTHENTICATED`.
-6. Compartir un solo canje entre las peticiones que reciban `UNAUTHENTICATED` a la vez. La ventana de gracia tolera un canje doble, pero no encadenar canjes: si una parte ya canjeó el sucesor, el token viejo cuenta como reutilización.
-
-### Autorización: roles en Neo4j (`domain/access.js`, `infrastructure/rbac-graph.js`)
-
-```
-(:User {id})-[:HAS_ROLE]->(:Role)-[:INHERITS]->(:Role)
-(:Role)-[:HAS_PERMISSION]->(:Permission)
-(:User)-[:WORKS_AT]->(:Store {id})
-(:Role)-[:CAN_ACCESS]->(:Route)
-(:Role)-[:CAN_VIEW_MENU]->(:MenuNode)-[:NAVIGATES_TO]->(:Route)
-```
-
-El modelo completo (restricciones, rutas, menú y el script `init-rbac.cql`) está en "Modelo RBAC en Neo4j", más abajo.
-
-| Rol | Hereda de | Para quién | Permisos propios |
-|---|---|---|---|
-| `CUSTOMER` | — | Cliente | ninguno (lo suyo se controla por dueño) |
-| `STAFF` | CUSTOMER | Empleado de mostrador | `orders:prepare`, `stock:manage` (en sus sucursales) |
-| `DELIVERY` | CUSTOMER | Repartidor | `orders:deliver` |
-| `MANAGER` | STAFF | Gerente de sucursal | `catalog:manage`, `reports:view` (en sus sucursales) |
-| `ADMIN` | MANAGER | Dueño / sistemas | `orders:deliver`, `stores:manage`, `users:manage`, `audit:view`, `scope:all_stores` |
-
-Los permisos efectivos son los del rol más los de todos los roles que hereda (`[:INHERITS*0..]`). Los `id` de `User` y `Store` en Neo4j son los `_id` de MongoDB.
-
-- **Fuente de verdad:** Neo4j. `users.role` en MongoDB es un espejo: se actualiza con `assignRole` y se corrige solo en el login si difiere.
-- **Catálogo:** roles, permisos, herencia, rutas y menú se definen en `domain/access.js` y se crean/actualizan en Neo4j en cada arranque (y al reconectar).
-- **Auto-reparación:** un usuario que aún no está en el grafo se crea en su primer login con el rol espejo de MongoDB.
-- **Alcance por sucursal:** el personal (`STAFF`, `DELIVERY`, `MANAGER`) solo ve y mueve órdenes de las sucursales con `WORKS_AT` (el repartidor, además, solo las disponibles para aceptar y las asignadas a él; ver sección 6, "Reparto"); `scope:all_stores` (ADMIN) ve todas. Lo mismo vale para el catálogo y el inventario: `catalog:manage` (alta y edición de productos y paquetes, descuentos, activar/desactivar) y `stock:manage` (`setProductStock`) solo aplican a artículos de una sucursal del alcance, y los reportes solo cubren esas sucursales. Fuera del alcance: `FORBIDDEN` con `reason: STORE_NOT_ASSIGNED` y `storeId`. La regla es `storeItemDenial` en `domain/access.js` (reportes: `reportStoreScope`).
-- **Categorías globales:** las comparten todas las sucursales, así que crearlas exige `catalog:manage` **y** `scope:all_stores` (solo ADMIN). A un MANAGER le falta el segundo: `FORBIDDEN`, `reason: PERMISSION_REQUIRED`, `permission: scope:all_stores`.
-- **Cambios de acceso inmediatos:** `assignRole`, `assignUserToStore` y `removeUserFromStore` revocan todas las sesiones del usuario (`user:<id>:sessions`) y todos sus refresh tokens (`user:<id>:refresh-families`); al volver a entrar recibe los permisos nuevos. Si Redis no está listo, la operación responde `SERVICE_UNAVAILABLE` (`service: SESSIONS`) **antes** de cambiar nada en Neo4j o MongoDB. Si Redis falla después de aplicar el cambio (entre el cambio y la revocación), la respuesta también es `SERVICE_UNAVAILABLE` (`SESSIONS`), pero el cambio queda hecho y registrado (`ROLE_CHANGED` o `STORE_ASSIGNMENT_CHANGED` se emiten antes de revocar): las sesiones abiertas conservan los permisos anteriores hasta vencer (`JWT_TTL_SECONDS`, una hora), y sus refresh tokens siguen vivos, pero el siguiente canje ya relee el acceso nuevo de Neo4j, así que no revive los permisos anteriores. Para terminar la revocación se repite la operación cuando Redis vuelva (`assignRole` y `assignUserToStore` se pueden repetir; `removeUserFromStore` responde `USER_NOT_ASSIGNED_TO_STORE`, así que en ese caso se usa `assignRole` con el mismo rol).
-- **Neo4j caído:** el login funciona con permisos vacíos (`access.degraded = true`) y se registra `RBAC_UNAVAILABLE`. Nadie gana privilegios sin el grafo; los clientes compran normalmente. `refreshToken`, en cambio, responde `SERVICE_UNAVAILABLE` (`service: RBAC`) sin gastar el token, para que la sesión renovada no quede sin permisos.
-
-Reglas de órdenes (`canChangeOrderStatus`):
-
-| Transición | Permiso | Además |
-|---|---|---|
-| → `CONFIRMED`, `PREPARING`, `READY` | `orders:prepare` | sucursal asignada |
-| `READY` → `DELIVERED` (PICKUP) | `orders:prepare` | sucursal asignada |
-| `READY` → `IN_DELIVERY` → `DELIVERED` (DELIVERY) | `orders:deliver` | **ser el repartidor asignado** (`acceptDelivery`), o ADMIN si la orden ya tiene repartidor; una orden PICKUP nunca sale a reparto y una DELIVERY no se salta `IN_DELIVERY` |
-| → `CANCELLED` | dueño de la orden, o `orders:prepare` | sucursal asignada; no depende del repartidor |
-
-En una orden DELIVERY, recogerla (`READY → IN_DELIVERY`) y entregarla (`IN_DELIVERY → DELIVERED`) son pasos **del repartidor asignado** (`order.driverId`), mientras siga teniendo `orders:deliver`; no se le exige la sucursal, así que si lo cambian de sucursal con una entrega en curso la puede terminar. **Invariante: una orden `IN_DELIVERY` siempre tiene repartidor.** Por eso recogerla sin repartidor da `NO_DRIVER_ASSIGNED` a todos, ADMIN incluido: ADMIN tiene `orders:deliver` y la acepta él primero. ADMIN (`orders:deliver` + `scope:all_stores`) sí puede recoger o entregar una orden asignada a otro repartidor (el repartidor sigue en `driver` y queda libre al entregarla). Otro repartidor o el personal de mostrador de la sucursal reciben `FORBIDDEN` con `reason: NOT_ASSIGNED_DRIVER`, o `NO_DRIVER_ASSIGNED` si nadie la ha aceptado. Quien no es de la sucursal recibe `ORDER_STATUS_CHANGE_DENIED`, sin enterarse de la asignación. `READY → DELIVERED` en una orden DELIVERY no es un paso de la ruta: el repartidor y ADMIN reciben `INVALID_STATUS_TRANSITION` y el personal de mostrador, sin `orders:deliver`, `ORDER_STATUS_CHANGE_DENIED`. La regla es pura (`orderStatusDenial` en `domain/access.js`; `canChangeOrderStatus` es `orderStatusDenial(...) === null`) y `changeOrderStatus` la vuelve a evaluar en cada reintento.
-
-Permisos por operación (errores `UNAUTHENTICATED` sin sesión y `FORBIDDEN` sin permiso):
-
-| Acceso | Operaciones |
-|---|---|
-| Público | `login`, `refreshToken`, `createUser` (registro; siempre `CUSTOMER`), `categories`, `category`, `products`, `product`, `packages`, `package`, `stores`, `store`, `quoteOrder` |
-| Sesión iniciada | `me`, `myAccess`, `myMenu`, `canAccessRoute`, `logout`, `logoutAllDevices`, `cart`, `addToCart`, `setCartItemQuantity`, `removeFromCart`, `clearCart`, `checkoutCart`, `recentOrders` |
-| Dueño o `users:manage` | `user`, `addUserAddress`, `setDefaultAddress`, `removeUserAddress`, `createOrder`, `shoppingLists`, `shoppingList`, `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
-| Dueño o personal de la sucursal | `order`, `orderByNumber`, `orders` (cliente: las suyas; personal de mostrador: las de sus sucursales; repartidor: las disponibles para aceptar de sus sucursales y las asignadas a él), `cancelOrder`, `updateOrderStatus` (según la tabla anterior), `driverLocation` (quien puede ver la orden: su cliente, el personal de la sucursal, su repartidor asignado y ADMIN) |
-| `orders:deliver` (sucursales del alcance) | `availableDeliveries`, `acceptDelivery`, `myDeliveries`, `currentDelivery` |
-| Repartidor asignado, `orders:prepare` en la sucursal o ADMIN | `releaseDelivery` |
-| Repartidor asignado (`orders:deliver`; ni ADMIN ni el personal de mostrador, salvo que ADMIN sea el asignado) | `reportDriverLocation` |
-| `stock:manage` en la sucursal del producto | `setProductStock` |
-| `catalog:manage` en la sucursal del artículo (alta: la `storeId` del input) | `createProduct`, `updateProduct`, `setProductActive`, `addProductDiscount`, `removeProductDiscount`, `createPackage`, `updatePackage`, `setPackageActive` |
-| `catalog:manage` + `scope:all_stores` | `createCategory` |
-| `reports:view` (sucursales del alcance) | `salesReport`, `packageComponentDemand` |
-| `stores:manage` | `createStore`, `updateStore` |
-| `users:manage` | `users`, `roles`, `userAccess`, `assignRole`, `assignUserToStore`, `removeUserFromStore`, `createUser` con un rol distinto de `CUSTOMER` |
-| `audit:view` | `auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary` (subgrafo auditoria) |
-
-La interfaz **Neo4j Browser** (`http://localhost:7474`, usuario `neo4j`) permite ver el grafo, por ejemplo con `MATCH (u:User)-[r]->(n) RETURN u, r, n`.
-
-Guion ensayado para demostrar en vivo el RBAC, la telemetría de seguridad en RabbitMQ y la bitácora en ScyllaDB: [`docs/DEFENSA-EN-VIVO.md`](docs/DEFENSA-EN-VIVO.md).
-
-### Modelo RBAC en Neo4j
-
-Control de acceso basado en roles y navegación dinámica: el rol decide a qué rutas web se puede entrar (`CAN_ACCESS`) y qué botones y submenús se ven (`CAN_VIEW_MENU`); el árbol de menú está desacoplado de las rutas.
-
-```
-(:User {id}) -[:HAS_ROLE]-> (:Role {name, description})
-(:Role) -[:INHERITS*0..]-> (:Role)                  (superior)-[:INHERITS]->(inferior)
-(:Role) -[:CAN_ACCESS]-> (:Route {path})            solo el rol más bajo autorizado
-(:Role) -[:CAN_VIEW_MENU]-> (:MenuNode {id, title, order})
-(:MenuNode) -[:HAS_CHILD]-> (:MenuNode)             submenús
-(:MenuNode) -[:NAVIGATES_TO]-> (:Route)             acción del clic
-(:Role) -[:HAS_PERMISSION]-> (:Permission {name})   permisos de operación (orders:prepare, ...)
-(:User) -[:WORKS_AT]-> (:Store {id})                alcance por sucursal
-```
-
-`User` y `Store` usan los `_id` de MongoDB; la API crea el `User` en su primer login (o en el seed) y le da su rol con `HAS_ROLE`. El tipo GraphQL sigue llamándose `MenuItem` (contrato de los clientes); en Neo4j la etiqueta es `MenuNode`.
-
-**Restricciones de unicidad** (las crean `bootstrapRbac` al arrancar y `init-rbac.cql`):
-
-```cypher
-CREATE CONSTRAINT unique_user_id IF NOT EXISTS FOR (u:User) REQUIRE u.id IS UNIQUE;
-CREATE CONSTRAINT unique_role_name IF NOT EXISTS FOR (r:Role) REQUIRE r.name IS UNIQUE;
-CREATE CONSTRAINT unique_route_path IF NOT EXISTS FOR (rt:Route) REQUIRE rt.path IS UNIQUE;
-CREATE CONSTRAINT unique_menu_id IF NOT EXISTS FOR (m:MenuNode) REQUIRE m.id IS UNIQUE;
-```
-
-Además `unique_permission_name` (`Permission.name`) y `unique_store_id` (`Store.id`).
-
-**Jerarquía de roles** (4 niveles; el superior obtiene los permisos, rutas y menús del inferior):
-
-| Nivel | Rol | `INHERITS` → |
-|---|---|---|
-| 4 | `ADMIN` | `MANAGER` |
-| 3 | `MANAGER` | `STAFF` |
-| 2 | `STAFF` | `CUSTOMER` |
-| 2 | `DELIVERY` | `CUSTOMER` |
-| 1 | `CUSTOMER` | — |
-
-**Rutas** (`ROUTE_CATALOG` en `domain/access.js`). Cada ruta se enlaza con `CAN_ACCESS` solo con el rol más bajo autorizado; los superiores entran por transitividad de `[:INHERITS*0..]`:
-
-| Ruta | Rol más bajo (`CAN_ACCESS`) | Entran también |
-|---|---|---|
-| `/catalogo`, `/carrito`, `/mis-pedidos`, `/mis-listas` | `CUSTOMER` | todos |
-| `/sucursal/pedidos`, `/sucursal/inventario` | `STAFF` | `MANAGER`, `ADMIN` |
-| `/admin/catalogo`, `/admin/reportes` | `MANAGER` | `ADMIN` |
-| `/admin/sucursales`, `/admin/usuarios`, `/admin/auditoria` | `ADMIN` | — |
-| `/reparto/entregas` | `DELIVERY` y `ADMIN` | — (`ADMIN` no hereda de `DELIVERY`, por eso lleva su propia arista) |
-
-Son las rutas del menú. Una prueba unitaria comprueba que toda ruta del menú está registrada, que quien ve un elemento del menú puede entrar a su ruta y nadie más, y que ningún rol de una ruta hereda de otro rol de la misma ruta. Las demás rutas del dashboard no se registran a propósito: `/` (escaparate) y `/login` son públicas, y `/app` (el armazón del panel y su inicio) solo exige sesión; ahí lo que decide es tener o no un token, no el rol. Una ruta sin registrar da `false` en `canAccessRoute`. La comparación es exacta: el cliente consulta la ruta base de la pantalla (`/sucursal/pedidos`, no `/sucursal/pedidos/<id>` ni con `/` final).
-
-**Aplicar el script.** `scripts/init-rbac.cql` es un script Cypher independiente e idempotente con, en orden: las restricciones (antes borra las de nombre anterior), la migración de los nodos `MenuItem`, los roles, la jerarquía `INHERITS`, los permisos con `HAS_PERMISSION`, las rutas con `CAN_ACCESS` y el árbol `MenuNode` con `HAS_CHILD`, `NAVIGATES_TO` y `CAN_VIEW_MENU`. No crea usuarios; trae un ejemplo comentado de cómo enlazar uno con `HAS_ROLE`. Con el Compose arriba, desde la raíz (la contraseña es la de `NEO4J_AUTH` en `docker-compose.yml`):
-
-```bash
-docker exec -i pickaroo-neo4j cypher-shell -u neo4j -p <password-de-docker-compose.yml> < scripts/init-rbac.cql
-```
-
-**El script no es atómico de punta a punta.** Las restricciones y la migración de `MenuItem` (secciones 1 y 2) son comandos de esquema: cypher-shell ejecuta cada uno en su propia transacción. El catálogo (secciones 3 a 7: roles, herencia, permisos, rutas y menú) va en una sola transacción, entre `:begin` y `:commit`, así una API conectada nunca ve rutas o menús a medias y, si un enunciado falla, ese bloque no se aplica. Aun así conviene ejecutarlo con la API detenida, porque entre las secciones 1 y 2 el grafo queda un momento sin las restricciones anteriores o sin el menú anterior. Los comentarios del script no llevan `;` ni comillas (el generador lo impide), así que ningún lector los toma como separador de enunciados.
-
-La API escribe el mismo catálogo al arrancar, así que el script sirve para preparar o revisar el grafo sin levantarla. El archivo se genera de los mismos catálogos y restricciones que usa el código: `npm run rbac:script` lo reescribe y `npm run rbac:check` falla si el archivo del repositorio está desactualizado (va dentro de `npm test`, junto a `schema:check`). Al cambiar `domain/access.js` se regenera y se agrega al mismo commit. Una prueba de integración aplica el script dos veces (respetando `:begin` y `:commit`) y comprueba que el catálogo queda idéntico al de `bootstrapRbac`; otra parte del estado anterior (restricciones con los nombres viejos y nodos `MenuItem`) y comprueba que `bootstrapRbac` lo migra.
-
-**Migración de `MenuItem` a `MenuNode`.** En cada arranque `bootstrapRbac` borra las restricciones con los nombres anteriores (`role_name`, `user_id`, `route_path`, `menu_id`, `permission_name`, `store_id`) antes de crear las nuevas (Neo4j no crea una restricción equivalente con otro nombre), borra los nodos `(:MenuItem)` con sus relaciones (eran datos de catálogo) y vuelve a crear el árbol como `MenuNode`. Es idempotente: la segunda vez no hay nada que borrar. Una API anterior a este cambio que comparta el mismo Neo4j devuelve el menú vacío hasta que se reinicia con el código nuevo.
-
-**Consultas** (`infrastructure/rbac.service.js`, `rbacService`). Las dos corren en una sesión de lectura y fallan cerrado: sin Neo4j, `SERVICE_UNAVAILABLE` (`service: RBAC`).
-
-- `validarAccesoRuta(userId, path)`: ¿el rol del usuario, o uno que hereda, tiene `CAN_ACCESS` a la ruta?
-
-  ```cypher
-  MATCH (u:User {id: $userId})-[:HAS_ROLE]->(r:Role)
-  MATCH (r)-[:INHERITS*0..]->(effectiveRole:Role)-[:CAN_ACCESS]->(rt:Route {path: $path})
-  RETURN count(rt) > 0 AS autorizado
-  ```
-
-- `obtenerMenuUsuario(userId)`: las raíces del menú que ve el rol (o un rol heredado) con sus hijos visibles, ordenados por `order`, y la ruta de cada uno. Es lo que devuelven `myMenu` y `login.menu`. Ejemplo para Neo4j Browser (los elementos que ve un rol):
-
-  ```cypher
-  MATCH (:Role {name: 'STAFF'})-[:INHERITS*0..]->(:Role)-[:CAN_VIEW_MENU]->(m:MenuNode)
-  OPTIONAL MATCH (m)-[:NAVIGATES_TO]->(rt:Route)
-  RETURN DISTINCT m.id, m.title, m.order, rt.path ORDER BY m.order
-  ```
-
-  ```graphql
-  query { myMenu { id title order path children { id title order path } } }
-  ```
-
-- `canAccessRoute(path: String!): Boolean!` (GraphQL, requiere sesión): `validarAccesoRuta` con el usuario de la sesión. Consulta el grafo en cada llamada, así que refleja un cambio de rol de inmediato. Sin sesión, `UNAUTHENTICATED`.
-
-  ```graphql
-  query { canAccessRoute(path: "/sucursal/pedidos") }
-  # STAFF: { "data": { "canAccessRoute": true } }; CUSTOMER: false; ruta sin registrar: false
-  ```
-
-### Códigos de error y contrato de traducción
-
-Los clientes (Android y dashboard, en español e inglés) **traducen por `extensions.code`** y por los datos estructurados de `extensions`; nunca muestran el `message`. El `message` va en español y sirve para la bitácora de auditoría y para Apollo Sandbox, no es parte del contrato. Cada código nombra una regla (no una redacción) y no cambia de nombre; las reglas nuevas añaden códigos nuevos. El catálogo vive en `services/mongoAPI/src/domain/errors.js` y una prueba estática (`test/domain/error-guard.test.js`) impide lanzar errores sin código o con un código fuera del catálogo.
-
-Los campos de `extensions` están en camelCase y los marcados con `?` son opcionales. Ejemplo: `INSUFFICIENT_STOCK` llega con `{ code, productId, name, requested, available }`, con lo que el cliente arma la frase en su idioma.
-
-**Sesión y permisos**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `UNAUTHENTICATED` | La operación requiere una sesión iniciada (falta el token o ya no es válido). | — |
-| `FORBIDDEN` | Hay sesión, pero no permiso para la operación o el recurso. `reason` indica cuál regla (ver FORBIDDEN_REASONS). | `reason`, `permission?`, `storeId?`, `status?` |
-| `INVALID_CREDENTIALS` | Correo o contraseña incorrectos, o cuenta desactivada (no se distingue a propósito). | — |
-| `INVALID_REFRESH_TOKEN` | El refresh token no existe, venció, fue revocado, es de una familia ya cerrada o su cuenta está desactivada (no se distingue a propósito); hay que iniciar sesión con la contraseña. | — |
-| `REFRESH_TOKEN_REUSED` | Se presentó un refresh token ya canjeado fuera de la ventana de gracia (posible robo): se revocó su familia completa (el token vigente y sus sesiones); hay que iniciar sesión con la contraseña. | — |
-| `SERVICE_UNAVAILABLE` | Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor o bitácora); conviene reintentar. `canAccessRoute` lo responde con `service: RBAC` si Neo4j no está disponible (falla cerrado: nunca `true` sin el grafo). | `service?` |
-
-**Validación y datos**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `VALIDATION_ERROR` | Falló la validación del modelo (Mongoose). `field` es el primer campo con error y `violations` los lista todos como [{ field, rule }]. | `field?`, `violations` |
-| `NOT_FOUND` | La entidad referenciada no existe. | `entity`, `id` |
-| `DUPLICATE_VALUE` | Ya existe un registro con ese valor único. | `field?` |
-| `EMAIL_ALREADY_REGISTERED` | Ya hay un usuario registrado con ese correo. | `field` |
-| `PASSWORD_TOO_SHORT` | La contraseña es más corta que el mínimo. | `minLength` |
-| `INVALID_NAME` | El nombre del producto o paquete tiene menos del mínimo de caracteres. | `entity`, `minLength` |
-| `INVALID_PRICE` | El precio del producto o paquete no es un número positivo. | `entity` |
-| `INVALID_STOCK` | El stock no es un entero no negativo. | — |
-| `INVALID_QUANTITY` | La cantidad no es un entero positivo (o excede el máximo del carrito). `context` indica dónde. | `context`, `min?`, `max?` |
-| `INVALID_DAY_FORMAT` | El día de la consulta de auditoría no tiene el formato YYYY-MM-DD. | `field` |
-
-**Paquetes**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `PACKAGE_SIZE_OUT_OF_RANGE` | El paquete tiene menos productos que el mínimo o más que el máximo. | `count`, `min`, `max` |
-| `INVALID_PACKAGE_ITEM` | Un producto del paquete no trae productId. | — |
-| `DUPLICATE_PACKAGE_PRODUCT` | El paquete repite un producto. | — |
-| `PACKAGE_PRODUCT_NOT_FOUND` | Algún producto del paquete no existe en el catálogo. | — |
-| `PACKAGE_STORE_MISMATCH` | Un paquete solo puede contener productos de su propia sucursal (`storeId`); `productIds` son los de otra. | `storeId`, `productIds` |
-
-**Disponibilidad e inventario**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `ITEM_UNAVAILABLE` | El producto o paquete está desactivado (o, en un paquete, alguno de sus productos lo está). | `itemType`, `id?`, `name`, `componentId?`, `componentName?` |
-| `INSUFFICIENT_STOCK` | No alcanza el stock de un producto para la cantidad pedida. | `productId`, `name`, `requested`, `available` |
-| `ITEM_WITHOUT_STORE` | El producto o paquete no pertenece a ninguna sucursal (dato anterior al marketplace sin migrar); no se puede comprar. | `itemType`, `id`, `name` |
-
-**Carrito**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `INVALID_CART_LINE` | Una partida debe indicar productId o packageId, uno solo. | — |
-| `CART_FULL` | El carrito ya tiene el máximo de partidas. | `maxLines` |
-| `CART_EMPTY` | El carrito está vacío. | — |
-| `CART_HAS_UNAVAILABLE_ITEMS` | Hay partidas del carrito que ya no se pueden comprar. | `unavailable` |
-| `CART_STORE_MISMATCH` | El carrito ya tiene artículos de otra sucursal (`cartStoreId`); para agregar este (de `itemStoreId`) hay que vaciarlo primero. | `cartStoreId`, `itemStoreId` |
-
-**Cotización y compra**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `QUOTE_EXPIRED` | La cotización expiró o no existe; hay que reconfirmar. | `newQuote` |
-| `QUOTE_MISMATCH` | La compra ya no coincide con la cotización (productos, cantidades, sucursal o modo). | `newQuote` |
-| `PRICE_CHANGED` | Los precios cambiaron desde la cotización; hay que confirmar el total nuevo. | `newQuote` |
-| `INVALID_ORDER_MODE` | El modo de la orden no es PICKUP ni DELIVERY. | `mode` |
-| `EMPTY_ORDER` | La orden no tiene productos. | — |
-| `STORE_REQUIRED` | Una orden de recogida necesita sucursal. | — |
-| `DELIVERY_ADDRESS_REQUIRED` | Una orden a domicilio necesita dirección de entrega. | — |
-| `USER_INACTIVE` | El usuario que compra está desactivado. | — |
-| `STORE_INACTIVE` | La sucursal de los artículos está desactivada. | `storeId`, `name` |
-| `STORE_MISMATCH` | La sucursal indicada (`expectedStoreId`) no es la de los artículos (`itemsStoreId`): la compra es de la sucursal de sus artículos. | `expectedStoreId`, `itemsStoreId` |
-| `MIXED_STORES` | La compra tiene artículos de más de una sucursal (`storeIds`, ordenados). | `storeIds` |
-
-**Estados de la orden**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `INVALID_ORDER_STATUS` | El estado indicado no existe. | `status` |
-| `ORDER_ALREADY_IN_STATUS` | La orden ya está en el estado pedido. | `status` |
-| `INVALID_STATUS_TRANSITION` | La transición de estado no está permitida. | `from`, `to` |
-| `PICKUP_CANNOT_BE_DELIVERED` | Una orden de recogida (PICKUP) no puede salir a reparto. | — |
-
-**Reparto**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `ORDER_NOT_AVAILABLE` | La orden no se puede aceptar ni liberar. `reason`: `TAKEN` (ya tiene repartidor), `NOT_READY` (aún no está lista), `PICKED_UP` (ya salió a reparto), `NOT_DELIVERY` (es de recogida), `CANCELLED` o `DELIVERED`. | `orderId`, `reason` |
-| `ALREADY_DELIVERING` | El repartidor ya tiene una entrega activa (`activeOrderId`, READY o IN_DELIVERY asignada a él); solo puede llevar una a la vez. | `activeOrderId` |
-| `INVALID_ORDER_STATE` | La operación no aplica al estado o modalidad actuales de la orden (`reportDriverLocation` solo con la orden DELIVERY en IN_DELIVERY). No es `INVALID_ORDER_STATUS` (ese estado no existe) ni `INVALID_STATUS_TRANSITION` (un cambio de estado no permitido). | `status`, `mode` |
-| `INVALID_LOCATION` | Las coordenadas no son válidas: no son números finitos, `lat` está fuera de [-90, 90], `lng` fuera de [-180, 180], o ambas son exactamente 0 (el valor de "sin posición"). `field` es `lat`, `lng` o `location` (el par). | `field` |
-
-**Roles y sucursales de usuarios**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `UNKNOWN_ROLE` | El rol indicado no existe. | `role` |
-| `ROLE_GRAPH_NODE_NOT_FOUND` | El usuario o la sucursal no existen en el grafo de roles (Neo4j). | `userId`, `storeId?` |
-| `USER_NOT_ASSIGNED_TO_STORE` | El usuario no está asignado a esa sucursal. | `userId`, `storeId` |
-
-**Generados por Apollo Server**
-
-| Código | Significado | Campos de `extensions` |
-|---|---|---|
-| `INTERNAL_SERVER_ERROR` | Error inesperado del servidor (no es una regla de negocio). | — |
-| `BAD_USER_INPUT` | Una variable o argumento no tiene un valor válido para su tipo (p. ej. un DateTime mal formado). | — |
-| `GRAPHQL_VALIDATION_FAILED` | La consulta no valida contra el esquema. | — |
-| `GRAPHQL_PARSE_FAILED` | La consulta no se puede interpretar como GraphQL. | — |
-
-Notas por código:
-
-- `FORBIDDEN` conserva su código para todas las denegaciones porque el plugin de auditoría registra los accesos denegados (`ACCESS_DENIED`) por `UNAUTHENTICATED` y `FORBIDDEN`; la regla concreta va en `extensions.reason`:
-
-| `reason` | Significado |
-|---|---|
-| `PERMISSION_REQUIRED` | Falta el permiso `permission` para la operación. |
-| `NOT_RESOURCE_OWNER` | El recurso es de otro usuario y no se tiene users:manage. |
-| `ORDER_VIEW_DENIED` | No se puede ver esa orden. |
-| `ORDER_STATUS_CHANGE_DENIED` | No se puede pasar la orden al estado `status`. |
-| `ORDER_CANCEL_DENIED` | No se puede cancelar esa orden. |
-| `STORE_NOT_ASSIGNED` | La sucursal `storeId` no está asignada al usuario (órdenes, catálogo, inventario o reportes de otra sucursal). |
-| `OWN_ORDERS_ONLY` | Solo se pueden consultar las órdenes propias. |
-| `CANNOT_CHANGE_OWN_ROLE` | Un usuario no puede cambiar su propio rol. |
-| `NOT_ASSIGNED_DRIVER` | La orden a domicilio tiene otro repartidor asignado: solo él (o ADMIN) la recoge y la entrega, y solo él reporta su ubicación (`reportDriverLocation`, tampoco ADMIN); liberarla pueden él, el personal de mostrador de la sucursal (`orders:prepare`) o ADMIN. Trae `status` en `updateOrderStatus`. |
-| `NO_DRIVER_ASSIGNED` | La orden a domicilio no tiene repartidor asignado: primero hay que aceptarla (`acceptDelivery`). Trae `status` en `updateOrderStatus`; en `reportDriverLocation` no trae `status`. En el reintento de `releaseDelivery` de un repartidor significa que ya se liberó. |
-| `OWN_ORDER` | Un repartidor no puede aceptar el reparto de una orden suya (`acceptDelivery`). |
-
-- `INVALID_CREDENTIALS` cubre correo inexistente, contraseña incorrecta y cuenta desactivada con el mismo código a propósito. `UNAUTHENTICATED` queda para "no hay sesión válida": el cliente canjea su refresh token una vez y reintenta; si no tiene o el canje falla, va al login.
-- `INVALID_REFRESH_TOKEN` y `REFRESH_TOKEN_REUSED` solo los devuelve `refreshToken`; en los dos casos el cliente borra los tokens guardados y va al login. `REFRESH_TOKEN_REUSED` indica que el token pudo haberse copiado (se presentó fuera de la ventana de gracia con su familia viva): la app puede avisar que se cerró la sesión de ese dispositivo por seguridad. Un token de una familia ya cerrada da `INVALID_REFRESH_TOKEN`, sin alerta. En cambio, ante `SERVICE_UNAVAILABLE` el cliente conserva el refresh token y reintenta con espera creciente.
-- `NOT_FOUND.entity` es uno de `USER`, `STORE`, `ADDRESS`, `CATEGORY`, `PRODUCT`, `PACKAGE`, `DISCOUNT`, `ORDER` o `SHOPPING_LIST`; `ITEM_UNAVAILABLE.itemType`, `PRODUCT` o `PACKAGE`; `INVALID_NAME.entity` e `INVALID_PRICE.entity`, `PRODUCT` o `PACKAGE`; `INVALID_QUANTITY.context`, `ORDER_LINE`, `PACKAGE_ITEM` o `CART`; `SERVICE_UNAVAILABLE.service`, `SESSIONS`, `CART`, `RBAC`, `LOCATION` o `AUDIT_LOG`.
-- `VALIDATION_ERROR` es la validación de Mongoose al guardar. `violations` es `[{ field, rule }]`; `rule` es el código de dominio cuando la regla viene del dominio (p. ej. `INVALID_PRICE`, `INVALID_STOCK`) o el tipo de Mongoose (`required`, `min`, `max`, `enum`, `user defined`…).
-- Una clave única repetida (índice de MongoDB, error E11000) llega como `EMAIL_ALREADY_REGISTERED` si el campo es `email` y como `DUPLICATE_VALUE` con `field` en los demás casos.
-- `QUOTE_EXPIRED`, `QUOTE_MISMATCH` y `PRICE_CHANGED` traen `newQuote` (`quoteId`, `expiresAt`, `subtotal`, `discountTotal`, `deliveryFee`, `total` e `items`) para reconfirmar sin otra consulta. `CART_HAS_UNAVAILABLE_ITEMS.unavailable` es `[{ productId, packageId, reason, availableQuantity }]` con `reason` en `DELETED`, `INACTIVE`, `OUT_OF_STOCK`, `INSUFFICIENT_STOCK` u `OTHER_STORE`.
-- `ORDER_NOT_AVAILABLE` lo devuelven `acceptDelivery` (la orden no está en `READY` + `DELIVERY` + sin repartidor; `TAKEN` es el caso de dos repartidores que la aceptan a la vez) y `releaseDelivery` (la orden ya no está en `READY`: `PICKED_UP`, `CANCELLED`, `DELIVERED`…). La app muestra "ya no está disponible" y refresca la lista. `ALREADY_DELIVERING` solo lo devuelve `acceptDelivery`: la app lleva al repartidor a su entrega activa (`activeOrderId`). `activeOrderId` solo sería `null` si la entrega activa terminó justo entre el choque con el índice y su consulta, dos veces seguidas (no se ha visto en la práctica).
-- Reintentar `releaseDelivery` tras perder la respuesta: si la primera llamada sí liberó la orden, el reintento del repartidor recibe `FORBIDDEN` con `NO_DRIVER_ASSIGNED` (la orden ya está libre) o `NOT_ASSIGNED_DRIVER` (otro repartidor ya la aceptó). En los dos casos la orden ya no es suya: la app lo trata como liberada. Para el personal de mostrador o ADMIN, el reintento sobre una orden libre devuelve la orden sin cambios.
-- `reportDriverLocation` comprueba en este orden: sesión (`UNAUTHENTICATED`), permiso `orders:deliver` (`FORBIDDEN`, `PERMISSION_REQUIRED`), que la orden exista (`NOT_FOUND`), que sea del solicitante (`FORBIDDEN`: `NOT_ASSIGNED_DRIVER`, `NO_DRIVER_ASSIGNED`, o `STORE_NOT_ASSIGNED` si es repartidor de otra sucursal, que no se entera de la asignación), su estado (`INVALID_ORDER_STATE`, con `status` y `mode`) y por último las coordenadas (`INVALID_LOCATION`). La app deja de reportar **solo** ante `FORBIDDEN`, `NOT_FOUND` e `INVALID_ORDER_STATE`; ante `INVALID_LOCATION` descarta solo ese punto, y ante `SERVICE_UNAVAILABLE` (`service: LOCATION`, solo si Redis falla a mitad de la operación) o un fallo de red sigue con el siguiente. Con Redis caído por completo la sesión no se puede verificar y llega `UNAUTHENTICATED`: la app no cierra la sesión, la renueva con el refresh token y reintenta con espera creciente. Nunca encola ni reenvía puntos viejos tras una reconexión (el servidor pone la hora de recepción). Detalle en la sección 6, "Reparto: ubicación del repartidor". NaN e Infinity no llegan a la regla: no existen en JSON y se rechazan antes (variable: `BAD_USER_INPUT`; literal `1e999`: `INVALID_GRAPHQL` del gateway). `driverLocation` no devuelve errores propios: sin permiso para ver la orden, `FORBIDDEN` con `ORDER_VIEW_DENIED`; una orden inexistente, una que no va en camino o sin punto vigente dan `null`.
-- `NO_ACTIVE_STORE` ya no existe: la sucursal de una compra sale de sus artículos, nunca de "la primera sucursal activa".
-- Limitación conocida: el campo `quoteError` del carrito (`Cart.quoteError`) es una cadena en español, no un código; el esquema no cambia en esta etapa.
-
-## 3. Modelo documental
-
-La aplicación exporta siete modelos. Cada dato vive en un solo lugar: lo que se puede derivar de otro dato (stock de un paquete, subtotal, descuento en pesos) se calcula en lugar de guardarse.
-
-| Colección | Información principal | Datos incrustados o referencias |
-|---|---|---|
-| `users` | Nombre, correo, rol, estado, avatar y `defaultAddressId`. | `addresses[]`: hasta 25 direcciones con `_id`. |
-| `categories` | Nombre (único, sin distinguir mayúsculas), icono y orden. **Globales**, compartidas por todas las sucursales. | Los productos la referencian mediante `categoryId`. |
-| `products` | Sucursal (`storeId`), nombre, descripción, precio, imagen, unidad, stock y estado. | `discounts[]`: hasta 20 promociones. |
-| `packages` | Sucursal (`storeId`), nombre, descripción, precio fijo, imagen y estado. **Sin stock propio.** | `items[]`: entre 2 y 40 productos de su sucursal con su cantidad. |
-| `stores` | Nombre, contacto, horario y política de reparto. | `address`: ubicación incrustada. |
-| `orders` | Número, usuario, sucursal, modalidad, estado, envío, total, notas y, en las DELIVERY aceptadas, repartidor (`driverId`) y `assignedAt`. | `items[]`: hasta 200 partidas; `deliveryAddress`: copia de la ubicación; `statusHistory[]`: hasta 20 cambios de estado (`status`, `at`, `byUserId`, `byRole`, `inferred`), solo se agrega. |
-| `shopping_lists` | Usuario y nombre de la lista. | `items[]`: hasta 200 partidas de productos o paquetes. |
-
-### Incrustación
-
-Se utiliza cuando la información pertenece al documento principal, está acotada y se lee junto con él:
-
-- Las direcciones están dentro de `users.addresses`; la predeterminada se indica con `users.defaultAddressId`.
-- La dirección de una sucursal está en `stores.address`, con la misma forma (`street`, `city`, `state`, `zipCode`, `lat`, `lng`) que la de usuarios y que la copia de entrega de una orden.
-- Los descuentos están dentro de `products.discounts`.
-- El contenido de un paquete está dentro de `packages.items`.
-- Las partidas están dentro de `orders.items` y `shopping_lists.items`.
-
-### Referenciación
-
-Las relaciones compartidas o sin límite de crecimiento se representan con `ObjectId`: la sucursal y la categoría de un producto, la sucursal y los productos de un paquete, el usuario y la sucursal de un pedido, y el producto **o** paquete de cada partida (`productId` o `packageId`, nunca ambos). El `storeId` de productos y paquetes es obligatorio e inmutable (`immutable` en Mongoose; los inputs de edición no lo traen).
-
-Los pedidos se conservan en su propia colección para que el historial de un usuario crezca sin quedar incrustado en su documento. Una referencia Mongoose no es una clave foránea que MongoDB verifique automáticamente: la aplicación comprueba la existencia de entidades en distintas operaciones.
-
-### Índices principales
-
-- Correo de usuario único y nombre de categoría único (colación `es`, sin distinguir mayúsculas).
-- Número de pedido único.
-- Usuario y clave de idempotencia únicos cuando la clave es una cadena.
-- Categoría y estado activo de productos, y sucursal + categoría + estado activo (catálogo de una sucursal); índice de texto sobre nombre y descripción.
-- Sucursal y estado activo de paquetes; `packages.items.productId`, para saber qué paquetes contienen un producto.
-- Pedidos por usuario, estado, fecha y sucursal; sucursal + estado + modalidad + repartidor + fecha (entregas disponibles); repartidor + estado + actualización (entregas de un repartidor).
-- `one_active_delivery_per_driver`: `driverId` único entre los pedidos `READY` / `IN_DELIVERY` con repartidor (índice parcial). Es lo que garantiza una sola entrega activa por repartidor.
-- Listas por usuario y fecha de actualización.
-
-### Migración al marketplace
-
-Antes del marketplace los productos y paquetes no tenían sucursal. La migración `backfillCatalogStores` (`infrastructure/migrations.js`; la decisión pura es `planCatalogStoreBackfill` en `domain/migrations.js`) asigna todo producto y paquete sin `storeId` a la **sucursal activa más antigua por `createdAt`** y registra cuántos cambió (`🧭 Migración storeId: productos N, paquetes M → "Sucursal"`).
-
-- Corre en cada arranque de mongoAPI, después de `syncIndexes()` y antes del seed, y también sola con `npm run migrate` (usa la misma conexión que mongoAPI: entorno, `.env` de la raíz o de mongoAPI; no arranca la API).
-- Es idempotente: una segunda corrida cambia 0 documentos.
-- Si hay sucursales pero ninguna está activa, usa la más antigua y registra una advertencia: sus artículos quedan ocultos al público hasta reactivar esa sucursal.
-- Si hay artículos sin sucursal y no existe ninguna sucursal, registra una advertencia y los deja así: no se listan (`products` y `packages` solo muestran artículos de sucursales activas) y no se pueden comprar (`ITEM_WITHOUT_STORE`) hasta crear una sucursal y volver a correrla.
-- Las categorías no se migran: siguen siendo globales, incluidas las creadas a mano.
-
-### Migración del historial de estados
-
-Las órdenes anteriores a `statusHistory` no lo tienen. La migración `backfillStatusHistory` (`infrastructure/migrations.js`; la decisión pura es `planStatusHistoryBackfill` en `domain/migrations.js`) sintetiza, para cada orden sin historial (campo ausente o vacío), `PENDING` en `createdAt` y, si el estado actual no es `PENDING`, ese estado en `updatedAt` (la única fecha que se conservaba). Ambas entradas llevan `inferred: true` y no tienen autor (`byRole` y `by` nulos). Registra cuántas órdenes cambió (`🧭 Migración historial de estados: órdenes N`).
-
-- Corre en cada arranque de mongoAPI junto con la anterior y también con `npm run migrate`.
-- Es idempotente: cada escritura repite la condición "sin historial", así que una segunda corrida cambia 0 órdenes y una orden que cambió de estado durante la migración no se pisa.
-
-## 4. Productos y paquetes
-
-### Producto
-
-Es una unidad vendible del catálogo **de una sucursal**, con precio, unidad (`UNIDAD`, `KG` o `LITRO`) y stock propios; como el stock vive en el producto, es de esa sucursal. `createProduct` exige `storeId` (una sucursal del alcance de quien lo da de alta), comprueba que exista la categoría y persiste el documento validado. `Product.store` devuelve la sucursal; `updateProduct` no la cambia.
-
-### Catálogo por sucursal
-
-- `products(storeId, categoryId, search, activeOnly, limit, offset)` y `packages(storeId, activeOnly)`: con `storeId`, el catálogo de esa sucursal; sin él, el de todas las sucursales activas (búsqueda del marketplace).
-- `Store.products(categoryId, search, activeOnly, limit, offset)`, `Store.packages(activeOnly)` y `Store.categories` (categorías con al menos un producto activo en la sucursal) exponen el catálogo desde la sucursal.
-- Los artículos de una sucursal desactivada nunca se listan al público (tampoco en `Category.products`); quien administra su catálogo o su inventario (`catalog:manage` o `stock:manage` en esa sucursal, o ADMIN) sí los ve con `storeId` o desde `Store`, igual que quien tiene `scope:all_stores`. Por id pasa lo mismo: `product(id)`, `package(id)`, `Product.packages` y los artículos de las listas guardadas dan `null` si son de una sucursal inactiva y quien consulta no la administra. Dentro de una orden ya hecha (`OrderItem.product`, `OrderItem.package` y su contenido) el artículo se sigue mostrando aunque la sucursal cierre, para no romper el historial.
-- `activeOnly: false` (artículos desactivados, con su stock y precio) solo se respeta en las sucursales que quien consulta administra (`catalog:manage` o `stock:manage` en ellas) o en todas con `scope:all_stores`. Para cualquiera más se trata como `true`, en silencio y sin error. Sin `storeId`, quien administra solo algunas sucursales ve los artículos desactivados únicamente de esas.
-- `addToCart` y `setCartItemQuantity` rechazan de inmediato un artículo de una sucursal inactiva con `STORE_INACTIVE`, sin esperar a la compra.
-
-### Paquete
-
-Un paquete (por ejemplo, el combo para carne asada) vive en su propia colección `packages` y es de una sucursal. Se crea con `createPackage`, indicando sucursal, nombre, precio y contenido; se edita con `updatePackage` (sin cambiar la sucursal) y se activa o desactiva con `setPackageActive`.
+| **Gateway** (`gateway/`, puerto 4000) | La única dirección que usan los clientes. Une los dos subgrafos en un solo esquema GraphQL. |
+| **mongoAPI** (`services/mongoAPI/`, puerto 4001) | Las reglas de negocio: catálogo, carrito, pedidos, reparto, sesiones y roles. |
+| **auditAPI** (`services/auditAPI/`, puerto 4003) | El worker que guarda la bitácora de auditoría y las consultas para leerla (solo ADMIN). |
+| **MongoDB** | Los datos del negocio: usuarios, sucursales, productos, paquetes, pedidos y listas. |
+| **Redis Stack** | Lo rápido y temporal: sesiones, refresh tokens, carrito, cotizaciones, caché y la última ubicación del repartidor. |
+| **Neo4j** | El grafo de roles, permisos, sucursales del personal y menús (RBAC). |
+| **RabbitMQ** | La cola `eventos-seguridad`, por donde viajan los eventos de auditoría sin frenar a la API. |
+| **ScyllaDB** | La bitácora de auditoría: un registro que no se edita ni se borra. |
 
-```javascript
-items: [
-  { productId: "ID_ARRACHERA", quantity: 2 },
-  { productId: "ID_CARBON", quantity: 1 }
-]
-```
+Las cinco bases corren en Docker (`docker-compose.yml`). Los tres procesos Node.js corren en tu equipo con `npm run dev`.
 
-- Entre 2 y 40 productos distintos, con cantidades enteras positivas. Como el contenido solo puede referenciar `products`, un paquete no puede contener otro paquete ni a sí mismo.
-- Todos sus productos son de la sucursal del paquete; si no, `PACKAGE_STORE_MISMATCH` con los `productIds` ajenos (también al cambiar el contenido con `updatePackage` y, por si hubiera datos inconsistentes, al cotizar o comprar el paquete: nunca se descuenta stock de otra sucursal).
-- **Precio fijo** definido por el administrador. Los campos `alaCarteTotal` y `savings` lo comparan contra el precio efectivo actual de su contenido; `savings` puede ser negativo.
-- **Sin stock propio.** `availableStock` es el número de paquetes completos que alcanzan con el stock de sus productos (por ejemplo, 2 kg de arrachera por paquete y 50 kg en stock permiten 25). Si alguno de sus productos está desactivado, el paquete no está disponible.
-- Los paquetes no tienen descuentos propios; su precio fijo ya es la oferta.
+## Requisitos
 
-### Imágenes
+- Node.js 20.11 o más nuevo (con npm).
+- Docker Desktop (o Docker con Docker Compose).
+- Libres los puertos 4000, 4001, 4003, 27017, 5672, 15672, 6379, 8001, 7474, 7687 y 9042.
 
-`imageUrl` está disponible en productos y paquetes. Permite guardar y consultar una URL externa, por ejemplo de Cloudinary. La API no sube archivos ni almacena los bytes de la imagen.
+## Arrancar en local con Docker
 
-Mongoose limita la longitud a 500 caracteres y elimina espacios en los extremos; no valida que el texto sea una URL HTTPS ni comprueba que la imagen exista.
+Todos los comandos van en la carpeta `PickarooAPI`.
 
-## 5. Descuentos
+1. **Revisa que no haya un `.env` en la raíz.** Ese archivo es para los servicios en la nube (ver la sección siguiente) y tiene prioridad: con él la API no usaría tu Docker. Si existe, renómbralo (por ejemplo a `.env.render`).
 
-Las promociones se guardan como subdocumentos de `products.discounts`, con identificador propio:
+2. **Levanta las bases de datos.** ScyllaDB tarda alrededor de un minuto en estar lista; la API la espera sola.
 
-| Campo | Significado |
-|---|---|
-| `percent` | Porcentaje entre 0.01 y 100. Por ejemplo, `10` significa 10%. |
-| `label` | Descripción opcional de la promoción. |
-| `startsAt` | Inicio opcional; `null` significa sin restricción de inicio. |
-| `endsAt` | Fin opcional; `null` significa sin vencimiento. |
+   ```bash
+   docker compose up -d
+   ```
 
-Una promoción está vigente dentro de su ventana de fechas; `isCurrent` lo indica en GraphQL. Para detenerla se elimina con `removeProductDiscount` o se registra con un `endsAt`. Cuando hay varias vigentes se utiliza el mayor porcentaje y no se acumulan.
+3. **Crea los tres archivos `.env` a partir de sus plantillas** (Git los ignora). En PowerShell usa `Copy-Item` en lugar de `cp`.
 
-`activeDiscountPercent` muestra el porcentaje elegido y `effectivePrice` el precio unitario resultante. Al comprar, la partida conserva el precio de lista, el porcentaje aplicado y el importe.
+   ```bash
+   cp gateway/.env.example gateway/.env
+   cp services/mongoAPI/.env.example services/mongoAPI/.env
+   cp services/auditAPI/.env.example services/auditAPI/.env
+   ```
 
-El esquema admite 100%, por lo que el importe final puede ser cero aunque el precio base sea positivo. La etiqueta de una promoción es descriptiva: escribir `2x1` no implementa una mecánica de dos por uno.
+4. **Edita `services/mongoAPI/.env`:**
+   - En `MONGODB_URI`, cambia `CONTRASENA_DEL_COMPOSE` por el valor de `MONGO_INITDB_ROOT_PASSWORD` que está en `docker-compose.yml`.
+   - En `JWT_SECRET`, pon un secreto largo. Para generarlo:
 
-## 6. Cotización y ciclo de pedidos
-
-### Cotizar sin guardar
+     ```bash
+     node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+     ```
 
-`quoteOrder` recibe modalidad, partidas y una sucursal opcional (pista); cada partida indica `productId` **o** `packageId`. Carga el catálogo, obtiene la sucursal de los artículos (todas las partidas deben ser de la misma: `MIXED_STORES`; la pista debe coincidir: `STORE_MISMATCH`), comprueba disponibilidad y calcula importes sin crear un pedido ni descontar stock.
+   - Pon `SEED=true` la primera vez, para cargar los usuarios y productos de demostración.
 
-El cálculo utiliza:
+5. **Edita `services/auditAPI/.env`:** pon el **mismo** `JWT_SECRET` que en mongoAPI (o borra esa línea: auditAPI toma de `services/mongoAPI/.env` lo que su archivo no define). Si los secretos no coinciden, la bitácora rechaza todos los tokens.
 
-```text
-precio unitario efectivo = redondear(precio base × (1 − porcentaje / 100))
-importe de partida       = redondear(precio unitario efectivo × cantidad)
-descuento de partida     = precio base × cantidad − importe de partida
-subtotal                 = suma de precios base × cantidades
-total                    = subtotal − descuentos + envío
-```
+6. **Instala las dependencias** (una sola vez, o cuando cambie algún `package.json`):
 
-Un paquete se cobra a su precio fijo, sin porcentaje. La disponibilidad se valida **consolidada por producto**: si el carrito lleva 1 paquete con 2 kg de arrachera y además 49 kg sueltos, se exigen 51 kg. La cotización no reserva existencias.
+   ```bash
+   npm install
+   ```
 
-### Política de entrega
+7. **Arranca los tres procesos:**
 
-- `PICKUP`: el envío cuesta cero.
-- `DELIVERY`: utiliza `deliveryFee` de la sucursal de los artículos.
-- Si el subtotal después de descuentos alcanza `freeDeliveryThreshold` de esa sucursal, el envío cuesta cero.
-- La sucursal siempre es la de los artículos; si está inactiva, la compra se rechaza con `STORE_INACTIVE`.
+   ```bash
+   npm run dev
+   ```
 
-Al crear una orden de entrega, la ubicación se obtiene, en este orden, de una ubicación enviada explícitamente, un `addressId` del usuario, su dirección predeterminada o la primera disponible. Se exige dirección al crear la orden de entrega, pero no al cotizar.
-
-### Crear y conservar el historial
+   Está listo cuando aparecen `Subgrafo Pickaroo (catálogo + órdenes) listo`, `Seed OK` (solo con `SEED=true`) y `API Gateway (Supergraph) unificada y lista en: http://localhost:4000/`. La primera línea de cada proceso dice qué `.env` leyó, por ejemplo `🔧 mongoAPI: variables de services/mongoAPI/.env.`
 
-`createOrder` verifica que el usuario exista y esté activo, obtiene la sucursal de los artículos, vuelve a calcular precios, **aparta el stock**, guarda el pedido con estado inicial `PENDING` y publica `ORDER_CREATED`. `checkoutCart` hace lo mismo con las partidas del carrito.
+8. **Abre http://localhost:4000/** en el navegador. Es Apollo Sandbox, una página para escribir consultas GraphQL (necesita Internet para cargar).
 
-La orden es un recibo inmutable. Cada partida guarda solo lo cobrado: referencia (`productId` o `packageId`), nombre, unidad, cantidad, precio de lista, porcentaje aplicado e importe. Si se compró un paquete, copia su contenido (`contents`). La orden guarda además `deliveryFee` y `total` (lo cobrado al cliente). El descuento en pesos de cada partida, el `subtotal` y el `discountTotal` **se derivan** de las partidas y GraphQL los calcula al consultarlos. La ubicación de entrega también se copia; editar luego la dirección del usuario no modifica el pedido.
+9. **Inicia sesión con un usuario de demostración.** Pega esta operación y ejecútala:
 
-La clave opcional `idempotencyKey` evita crear otra orden para el mismo usuario y clave. El código devuelve la orden existente sin comparar el contenido de las dos solicitudes; una compra nueva debe usar una clave nueva.
+   ```graphql
+   mutation {
+     login(input: { email: "admin@carnyfrut.mx", password: "Admin1234" }) {
+       token
+       user { name role }
+     }
+   }
+   ```
 
-### Estados permitidos
+   Copia el `token` de la respuesta. En la pestaña **Headers** agrega `Authorization` con el valor `Bearer <token>` y prueba `query { me { name role } }`. El token dura una hora.
 
-| Estado actual | Estados siguientes |
-|---|---|
-| `PENDING` | `CONFIRMED`, `CANCELLED` |
-| `CONFIRMED` | `PREPARING`, `CANCELLED` |
-| `PREPARING` | `READY`, `CANCELLED` |
-| `READY` | `IN_DELIVERY` (solo DELIVERY), `DELIVERED` (solo PICKUP), `CANCELLED` |
-| `IN_DELIVERY` | `DELIVERED`, `CANCELLED` |
-| `DELIVERED` | Ninguno |
-| `CANCELLED` | Ninguno |
+10. Cuando ya cargó el seed, puedes volver a poner `SEED=false`. Para detener las bases: `docker compose down` (conserva los datos). **No uses `docker compose down -v`**: borra todos los datos.
 
-`updateOrderStatus` aplica estas transiciones y publica `ORDER_STATUS_CHANGED`. `cancelOrder` delega en esa operación. Repetir el mismo estado se rechaza. La modalidad decide el camino desde `READY`: una orden PICKUP se entrega en mostrador (`READY → DELIVERED`; `IN_DELIVERY` da `PICKUP_CANNOT_BE_DELIVERED`) y una DELIVERY sale a reparto (`READY → IN_DELIVERY → DELIVERED`; `READY → DELIVERED` da `INVALID_STATUS_TRANSITION`).
+Otras páginas útiles en local: panel de RabbitMQ en http://localhost:15672/ (`guest` / `guest`), RedisInsight en http://localhost:8001/ y Neo4j Browser en http://localhost:7474/ (usuario `neo4j`, contraseña de `NEO4J_AUTH` en `docker-compose.yml`). Desde el emulador de Android la API está en `http://10.0.2.2:4000/`.
 
-### Historial de estados: `statusHistory`
+## Usar los servicios en la nube (`.env` de la raíz)
 
-Cada orden guarda su línea de tiempo en `statusHistory: [{ status, at, byUserId, byRole, inferred }]`, de la más antigua a la más reciente. Es un modelo de lectura para el cliente y el personal: la bitácora de auditoría (sección 9) sigue siendo el registro de seguridad, solo la lee ADMIN y no cambia (`ORDER_STATUS_CHANGED` se sigue publicando).
+Puedes correr la API en tu equipo pero contra bases de datos alojadas (MongoDB Atlas, Neo4j AuraDB, ScyllaDB Cloud, CloudAMQP y un Redis por TCP). Son los mismos servicios que usa Render.
 
-- **Solo se agrega**, una entrada por transición, con tope de 20 (hay siete estados y las transiciones no regresan; lo valida el modelo). `createOrder` y `checkoutCart` escriben la entrada inicial `PENDING` con el cliente como autor (`byRole: CUSTOMER`); cada cambio exitoso, incluida la cancelación (que repone el stock), agrega `{ status: destino, at: ahora, byUserId, byRole }` del usuario de la sesión.
-- **Atómico con el cambio de estado.** `changeOrderStatus` valida la transición y la aplica con un solo `findOneAndUpdate` condicionado al estado validado (`{ _id, status: previo }`) que hace `$set` del estado y `$push` de la entrada. Si otra petición movió la orden antes, la escritura no hace nada, se relee la orden y se valida de nuevo contra el estado real: el perdedor recibe `ORDER_ALREADY_IN_STATUS` o `INVALID_STATUS_TRANSITION`, y si la transición sigue siendo válida (por ejemplo cancelar tras confirmar) se aplica y deja su propia entrada. Nunca hay una transición sin su entrada ni una entrada sin transición. Antes se hacía cargar y guardar con `optimisticConcurrency`, que fallaba el guardado del perdedor sin una respuesta de dominio; la actualización condicionada conserva esa exclusión y da el error correcto. La escritura incrementa `__v` para no romper a quien guarde un documento ya cargado.
-- **GraphQL:** `Order.statusHistory: [OrderStatusChange!]!` con `{ status, at, byRole, by, inferred }`. Lo lee quien puede leer la orden (`canViewOrder`); no hay permiso nuevo.
-- **Privacidad de `by`.** `by` es `OrderActor { id, name }`, no el `User` completo: ni correo ni direcciones de quien hizo el cambio (por ejemplo, el personal de mostrador no ve el domicilio del repartidor). Solo se resuelve para quien no es el cliente de la orden: el personal de la sucursal que puede verla, su repartidor o ADMIN (`canSeeStatusActor` en `domain/access.js`). Para el cliente es `null`, pero sigue viendo `byRole` (`STAFF`, `DELIVERY`...). Si el cliente es además ADMIN, en su propia orden tampoco ve `by`.
-- **Órdenes anteriores.** Las creadas antes del historial se completan con la migración `backfillStatusHistory` (sección 3): entradas `inferred: true` y sin autor. Las nuevas son siempre `inferred: false`.
+1. Copia la plantilla de la raíz y escribe ahí los datos reales de cada servicio:
 
-### Reparto: asignación del repartidor
+   ```bash
+   cp .env.example .env
+   ```
 
-Una orden DELIVERY en `READY` queda disponible para los repartidores de su sucursal. El flujo es **disponibles → aceptar → recoger → entregar**, con la opción de **liberar** mientras siga en `READY`:
+2. Cómo se combinan los archivos: cada proceso lee primero el `.env` de la raíz y después el de su carpeta, **sin pisar** lo que ya leyó. Por eso **el `.env` de la raíz gana**, y los de cada servicio solo completan lo que falta (`JWT_SECRET`, `SEED`, puertos). Una variable definida en la terminal gana sobre los dos.
 
-1. **Disponibles:** `availableDeliveries(storeId, limit, offset)` lista las órdenes `DELIVERY` en `READY` y sin repartidor (`driverId: null`) de las sucursales del alcance de quien consulta (`orders:deliver`; con `storeId`, esa sucursal, que debe ser del alcance: si no, `STORE_NOT_ASSIGNED`; ADMIN ve todas), **la más antigua primero** (por `createdAt`).
-2. **Aceptar:** `acceptDelivery(orderId)` exige `orders:deliver`, que la sucursal de la orden sea del alcance y que no sea una orden propia (`FORBIDDEN`, `OWN_ORDER`: nadie se reparte a sí mismo). Es **una sola escritura atómica**: `findOneAndUpdate` condicionado a `{ _id, status: READY, mode: DELIVERY, driverId: null }` que fija `driverId` y `assignedAt`. De dos aceptaciones simultáneas solo una encuentra la orden libre; la otra no escribe nada, relee la orden y recibe `ORDER_NOT_AVAILABLE` con `reason: TAKEN` (o `NOT_READY`, `PICKED_UP`, `NOT_DELIVERY`, `CANCELLED`, `DELIVERED` según la orden). Si el mismo repartidor la vuelve a aceptar (por ejemplo, al reintentar tras un corte de red) recibe la orden sin error. El estado no cambia (sigue `READY`), así que `statusHistory` no registra nada: la asignación se lee en `Order.driver` y `Order.assignedAt`. Se publica `DELIVERY_ACCEPTED`.
-3. **Recoger y entregar:** `updateOrderStatus` a `IN_DELIVERY` y luego a `DELIVERED`, solo el repartidor asignado (o ADMIN si la orden ya tiene repartidor; ver "Reglas de órdenes" en la sección 2), sin saltarse `IN_DELIVERY`. Cada paso deja su entrada en `statusHistory` con `byRole: DELIVERY`. La escritura condicionada de `changeOrderStatus` incluye el `driverId` validado, así que si la orden se liberó o la tomó otro entre la validación y la escritura, se relee y se vuelve a validar quién puede: un repartidor que la recoge mientras alguien la libera recibe `NO_DRIVER_ASSIGNED` si la liberación llegó primero, y nunca queda una orden `IN_DELIVERY` sin repartidor.
-4. **Liberar:** `releaseDelivery(orderId)` la devuelve a la lista de disponibles (limpia `driverId` y `assignedAt`) y publica `DELIVERY_RELEASED`. Pueden hacerlo el repartidor asignado (mientras tenga `orders:deliver`), el personal de mostrador de la sucursal (`orders:prepare`) o ADMIN, y solo mientras siga en `READY`: después de recogerla, `ORDER_NOT_AVAILABLE` con `reason: PICKED_UP`. Otro repartidor recibe `NOT_ASSIGNED_DRIVER`, o `NO_DRIVER_ASSIGNED` si la orden ya está libre. Liberar no es idempotente para el repartidor: si repite la llamada (por ejemplo, porque se perdió la respuesta) y la primera sí la liberó, ya no es su orden y recibe `NO_DRIVER_ASSIGNED` (o `NOT_ASSIGNED_DRIVER` si otro la aceptó en medio); la app debe tratar esos dos códigos, en un reintento, como "liberada". Para el personal de mostrador y ADMIN sí lo es: liberar una orden que ya está libre la devuelve sin cambios y sin evento.
+3. **Toda línea que no sea `VARIABLE=valor` debe empezar con `#`** (títulos, separadores `-----`, notas como `HTTPS:`). `docker compose` también lee este archivo y falla con `key cannot contain a space`, y una línea `HTTPS:` sin `#` se vuelve una variable vacía.
 
-**Una entrega activa por repartidor.** Una orden asignada en `READY` o `IN_DELIVERY` es la entrega activa de su repartidor, y solo puede tener una: aceptar otra da `ALREADY_DELIVERING` con `activeOrderId`. La garantía la da MongoDB con el índice único parcial `one_active_delivery_per_driver` (`driverId` único entre las órdenes con repartidor en `READY` / `IN_DELIVERY`): dos aceptaciones simultáneas del mismo repartidor para dos órdenes distintas no pueden quedar las dos escritas, porque la segunda viola el índice (E11000) y se responde `ALREADY_DELIVERING`. Al entregarla, cancelarla o liberarla, la orden sale del índice y el repartidor queda libre. No hace falta un documento guardián por repartidor ni limpiarlo si el proceso cae a la mitad: la regla vive en los propios pedidos.
+4. Al arrancar, cada proceso avisa que está usando la nube, por ejemplo: `⚠️  mongoAPI: usando el .env de la raíz: servicios en la nube (MongoDB, Neo4j, ScyllaDB, RabbitMQ, Redis), no el Docker local.`
 
-- **Si el índice falta.** Al arrancar, después de `syncIndexes()`, mongoAPI comprueba que `one_active_delivery_per_driver` existe y, si no (por ejemplo, porque datos anteriores ya tienen dos órdenes activas con el mismo `driverId` y la creación falló), escribe un aviso `🚨 ÍNDICE AUSENTE` imposible de pasar por alto; la API sigue arrancando. Como defensa en profundidad, `acceptDelivery` consulta antes de escribir si el repartidor ya tiene otra entrega activa y responde `ALREADY_DELIVERING`: eso impide una segunda entrega en serie aunque falte el índice, pero ante dos aceptaciones simultáneas solo el índice es atómico. Se corrigen los pedidos duplicados y se reinicia mongoAPI.
-- **Limitación conocida.** Un repartidor que pierde el teléfono (o deja de responder) después de recoger la orden conserva su entrega activa: no puede aceptar otra hasta que el personal de mostrador cancele la orden o ADMIN la entregue. Reasignar una orden `IN_DELIVERY` a otro repartidor queda fuera de esta etapa.
+5. Para ScyllaDB Cloud, la IP de tu equipo debe estar en la lista de IP permitidas del clúster.
 
-**Sin repartidor.** Una orden `IN_DELIVERY` siempre tiene repartidor: recoger una orden DELIVERY sin repartidor da `NO_DRIVER_ASSIGNED` a todos, ADMIN incluido. Si nadie la acepta, ADMIN la acepta él mismo (`acceptDelivery`; cuenta como su entrega activa) y la lleva: `driver` es el administrador y `statusHistory` registra `byRole: ADMIN`. ADMIN también puede recoger o entregar una orden que ya aceptó otro repartidor; el repartidor sigue en `driver` y queda libre al entregarla. Solo una orden `IN_DELIVERY` sin repartidor anterior a esta regla puede entregarla ADMIN tal cual.
+6. **Para volver a tu Docker local**, renombra el archivo (por ejemplo `.env.render`) y reinicia `npm run dev`. El aviso desaparece.
 
-**Cancelar** sigue las reglas de siempre (el cliente, o `orders:prepare` en la sucursal), también con la orden asignada o en camino. Cancelar una orden asignada conserva su `driverId` como historia (sigue saliendo en `driver` y en el historial del repartidor) y libera al repartidor.
+## Publicar en Render
 
-**Qué ve cada quien.** La orden la leen su cliente, el personal de mostrador de la sucursal, su repartidor asignado (en cualquier estado y aunque lo hayan cambiado de sucursal, mientras siga teniendo `orders:deliver`: si vuelve a CUSTOMER deja de verla) y ADMIN; los demás repartidores de la sucursal, solo mientras está disponible. `Order.driver` es `OrderDriver { id, name }`: el cliente ve el nombre de su repartidor, nunca su correo ni su rol. En `orders`, el rol DELIVERY ve **solo las disponibles de sus sucursales más las asignadas a él** (antes veía todas las DELIVERY de su sucursal, en cualquier estado y de cualquier repartidor); `status` y `storeId` filtran sobre eso.
+La API completa (Gateway, mongoAPI y auditAPI) corre como **un solo Web Service gratuito** de Render, contra bases de datos gratuitas alojadas fuera de Render. El archivo `render.yaml` (un *Blueprint*) ya trae la configuración.
 
-**Vistas del repartidor** (`orders:deliver`): `currentDelivery` devuelve su entrega activa o `null`; `myDeliveries(active: true)` la devuelve en una lista y `myDeliveries` (o `active: false`) su historial, entregadas y canceladas, la más reciente primero, con `limit` y `offset`. Una orden que liberó ya no es suya y no aparece.
+1. **Prepara las bases alojadas:**
+   - **MongoDB Atlas (M0):** crea un usuario con lectura y escritura sobre `pickaroodb`. En **Network Access** permite `0.0.0.0/0`, porque Render gratuito no tiene una IP de salida fija.
+   - **Neo4j AuraDB Free**, **CloudAMQP** (plan gratuito) y un **Redis por TCP** con comandos JSON (Redis Cloud o Upstash; las variables REST de Upstash no se usan).
+   - **ScyllaDB Cloud:** agrega a sus IP permitidas las IP de salida que Render muestra para tu servicio. Si no es posible, pon `AUDIT_ENABLED=false`: la API funciona sin bitácora.
 
-### Reparto: ubicación del repartidor
+2. En Render, elige **New → Blueprint**, conecta el repositorio y Render encuentra `render.yaml`. Crea el servicio `pickaroo-api` (Node, plan Free, `npm install` y `node scripts/start.js`).
 
-Mientras una orden DELIVERY está `IN_DELIVERY`, la app del repartidor reporta su posición (cada 3 s) y la app del cliente y el dashboard la consultan (cada 2 s). La API guarda **solo el último punto de cada orden**, en Redis (`driver-location`): no hay recorrido ni historial.
+3. **Llena las variables** que Render pide (las marcadas `sync: false`): `MONGODB_URI`, `MONGODB_DATABASE`, `MONGODB_USER`, `MONGODB_PASSWORD`, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`, `SCYLLA_HOST`, `SCYLLA_PORT`, `SCYLLA_USERNAME`, `SCYLLA_PASSWORD`, `SCYLLA_KEYSPACE`, `SCYLLA_TLS`, `RABBITMQ_URL`, `REDIS_URL` y las ocho `SEED_*_PASSWORD`. Son los mismos nombres que el `.env` de la raíz. `JWT_SECRET` lo genera Render, `NODE_ENV=production` y `AUDIT_ENABLED=true` ya vienen puestos.
 
-- **Reportar:** `reportDriverLocation(orderId, lat, lng): Boolean!`. Solo su repartidor asignado (`order.driverId`) mientras siga con `orders:deliver`, y solo con la orden `DELIVERY` en `IN_DELIVERY`. ADMIN no reporta por otro repartidor (`NOT_ASSIGNED_DRIVER`); si es él quien aceptó la orden, sí. Las comprobaciones van en este orden: sesión, permiso, que la orden exista (`NOT_FOUND`), que sea suya (`FORBIDDEN`), su estado (`INVALID_ORDER_STATE` con `status` y `mode`) y, al final, las coordenadas (`INVALID_LOCATION` con `field`). Así la app se detiene ante "no es tuya" y ante "ya no está en reparto" aunque el punto trajera coordenadas inválidas. Los errores y sus campos están en la sección 2.
-- **Coordenadas válidas:** números finitos, `lat` en [-90, 90], `lng` en [-180, 180] y no (0, 0), el valor que muchos teléfonos mandan cuando aún no tienen posición (`field: location`). La regla es `assertValidLocation` (`domain/driver-location.js`).
-- **Guardado:** `driver:loc:<orderId>` es un JSON `{ lat, lng, at, seq }` con TTL `DRIVER_LOCATION_TTL_SECONDS` (600 s por omisión; entero de 1 a 86400, y cualquier otro valor usa el de 600), que se renueva con cada punto guardado: si el repartidor deja de reportar (se quedó sin señal o sin batería), el punto caduca solo y `driverLocation` pasa a `null`. `at` es la hora ISO en que el servidor recibió el reporte (no la del teléfono) y `seq` esa misma hora en milisegundos. No se guarda quién reportó (el repartidor es el de la orden, `order.driverId`), ni ningún otro dato.
-- **Un solo reloj: el de Redis.** `at` y `seq` salen del comando `TIME` de Redis (`locationStore.now()`), no del reloj de Node; los scripts de escritura y de lectura también leen `TIME` dentro de Redis. Si el reloj del proceso de la API se adelantara o se atrasara (o dos réplicas no coincidieran), un `seq` del futuro quedaría guardado y todo reporte siguiente se ignoraría devolviendo `true` hasta que venciera el TTL, y una edad negativa recortada a 0 haría pasar por reciente un punto viejo. Con un solo reloj eso no ocurre. Aun así, un punto guardado con hora posterior a la de Redis (porque el reloj de Redis retrocedió, o alguien lo escribió a mano) no congela nada: el script lo reemplaza con el siguiente reporte, y al leerlo, si su hora está más de 5 s en el futuro (`FUTURE_TOLERANCE_MS`) se considera no confiable y `driverLocation` devuelve `null`; dentro de esos 5 s se trata como recién llegado (`ageSeconds: 0`). Costo: un viaje más a Redis por reporte (`TIME`, antes de leer MongoDB). `TIME` dentro de un script exige Redis 5 o más (el Compose usa `redis-stack`).
-- **Escritura atómica y límite de 1 por segundo por orden.** Guardar es un script Lua (`infrastructure/location-store.js`, `WRITE_LOCATION_SCRIPT`): Redis lo ejecuta completo sin intercalar otros comandos y escribe el punto solo si su `seq` es al menos 1000 ms mayor que el del punto guardado. Esa sola comparación resuelve dos casos: un reporte que llegó tarde (su petición esperó en la red o en MongoDB mientras otro más nuevo ya se guardó) nunca reemplaza a uno más nuevo, y dos reportes con menos de un segundo de diferencia no se guardan los dos. El `seq` se toma, con la hora de Redis, al empezar el resolver y antes de leer MongoDB, para que refleje el orden de llegada. Un reporte ignorado por el límite o por llegar tarde **devuelve `true`**, sin error: un cliente insistente no es una falla, y la app no debe tratarlo como tal. Con un GET y luego un SET, dos peticiones en vuelo leerían el mismo punto viejo y ganaría la más lenta; un SET a secas no compara. La regla en JavaScript es `shouldReplaceLocation` y una prueba la compara con el script. Si el valor guardado es ilegible se sobrescribe.
-- **Ruta caliente barata:** la orden se lee con una proyección mínima (`status`, `mode`, `driverId`, `storeId`, `userId`), sin el resto del documento, y la consulta `driverLocation` comprueba la sesión antes de tocar MongoDB.
-- **Leer:** `driverLocation(orderId): DriverLocation` y el campo `Order.driverLocation`, con las mismas reglas. Lo lee quien puede ver la orden (`canViewOrder`): su cliente, el personal de la sucursal, su repartidor asignado y ADMIN; a otro cliente u otro repartidor, `FORBIDDEN` con `ORDER_VIEW_DENIED`. Devuelve el punto vigente mientras la orden sea DELIVERY e `IN_DELIVERY`; es `null` si no hay punto (aún no se reportó o venció el TTL), si la orden ya no va en camino, si no existe, o si el punto tiene una hora del futuro no confiable (ver arriba). `DriverLocation` es `{ lat, lng, updatedAt, ageSeconds }`: `updatedAt` es `at` y `ageSeconds` los segundos (enteros, nunca negativos) desde entonces según la hora de Redis, para que la app marque la posición como vieja.
-- **Privacidad:** de la ubicación solo salen las coordenadas y los tiempos; no se guarda ni se expone quién la reportó. La identidad del repartidor la sigue dando `Order.driver` (id y nombre). Una orden que ya no está `IN_DELIVERY` no devuelve su última posición aunque la clave siguiera ahí.
-- **Al terminar la entrega:** cuando la orden sale de `IN_DELIVERY` (entregada o cancelada) `finishStatusChange` lanza el borrado de la clave **sin esperarlo**, después de que la escritura de MongoDB salió bien: un Redis lento o colgado no retrasa la reposición de stock, el evento ni la respuesta. El borrado nunca lanza ni rechaza; si falla se registra un aviso y el TTL limpia. La clave desaparece en unos milisegundos, y la lectura ya devuelve `null` desde el momento en que la orden cambia de estado. Un reporte que ya había leído la orden en camino puede escribir justo después del borrado; ese punto queda hasta que venza su TTL y no se sirve nunca, porque la lectura exige `IN_DELIVERY`.
-- **Redis caído, y lo que ve el cliente.** Con Redis caído **por completo** el contexto de autenticación no puede verificar la sesión (las sesiones viven en Redis) y la petición llega como `UNAUTHENTICATED` antes de llegar a `reportDriverLocation`: no es un error de ubicación. `SERVICE_UNAVAILABLE` con `service: LOCATION` (no `SESSIONS`) aparece solo si Redis falla **a mitad** de la operación, con la sesión ya verificada. En `driverLocation` y `Order.driverLocation` es igual.
-- **Qué hace la app del repartidor (y cualquier cliente que reporte):**
-  1. Ante `UNAUTHENTICATED`, **no cerrar la sesión de inmediato**: puede ser un token vencido o una caída de Redis. Renovar la sesión con el refresh token (sección 2, "Qué deben hacer los clientes") y reintentar con espera creciente (*backoff*). Ir al login solo si el canje responde `INVALID_REFRESH_TOKEN` o `REFRESH_TOKEN_REUSED`.
-  2. Dejar de reportar **solo** ante `FORBIDDEN`, `NOT_FOUND` o `INVALID_ORDER_STATE`: la entrega ya no es suya, no existe o ya no está en reparto.
-  3. Ante `INVALID_LOCATION`, descartar ese punto y seguir con el siguiente. Ante `SERVICE_UNAVAILABLE` o un fallo de red, seguir con el siguiente.
-  4. **No encolar ni reenviar puntos viejos** tras una reconexión: el servidor pone la hora de recepción, así que un punto reenviado se guardaría como si fuera de ahora. Mandar siempre la posición actual.
-- **Bitácora:** un reporte no deja ningún evento. En particular, el `UNAUTHENTICATED` de `reportDriverLocation` no se registra como `ACCESS_DENIED`, a diferencia de las demás operaciones (`QUIET_UNAUTHENTICATED` en `infrastructure/events.js`): la app lo manda cada 3 s y una sesión vencida o una caída de Redis inundaría RabbitMQ y ScyllaDB. Su `FORBIDDEN` sí se registra. Limitación conocida: un token de acceso vencido o inválido sigue registrando `TOKEN_EXPIRED` o `TOKEN_INVALID` (`SECURITY`) por petición, porque eso ocurre al construir el contexto, antes de saber qué operación es; el cliente debe renovar la sesión en cuanto recibe `UNAUTHENTICATED` (punto 1) para que no se repita cada 3 s.
-- **Sin historial.** Se valoró publicar el punto como evento de la bitácora (RabbitMQ → ScyllaDB, como máximo uno cada 30 s por orden) y no se hizo: auditAPI escribe cada evento en `events_by_day` (por categoría y día), `events_by_actor`, `events_by_target` y `logs_eventos`, de modo que un `DRIVER_LOCATION` cada 30 s llenaría el feed de la categoría `ORDER` que lee ADMIN y los conteos de `auditSummary`, y guardaría para siempre, en un registro inmutable y sin retención, el recorrido de cada repartidor. Un historial de ubicaciones necesita su propia tabla en ScyllaDB (`locations_by_order`, con TTL) y su ruta en auditAPI, y eso cambia auditAPI.
+4. **Solo en el primer despliegue**, agrega a mano `SEED=true` para cargar los datos de demostración. En producción el seed exige las ocho `SEED_*_PASSWORD` (una contraseña propia por usuario demo): si falta alguna, no crea nada y lo dice en el log. Cuando el log muestre `Seed OK`, cambia `SEED` a `false`.
 
-### Inventario
+5. **Comprueba que vive:** abre `https://<tu-servicio>.onrender.com/health`; debe responder `{"status":"ok"}`. Render usa esa misma ruta como *health check*.
 
-El stock vive **solo** en `products.stock`. Como cada producto es de una sucursal, el stock es por sucursal por construcción: dos negocios que venden "lo mismo" tienen productos distintos. Los paquetes no tienen stock: vender un paquete descuenta cada producto de su contenido multiplicado por la cantidad comprada.
+6. **Plan gratuito:** Render duerme el servicio tras unos 15 minutos sin tráfico y despertarlo tarda alrededor de un minuto. Antes de una demostración abre `/health` unos minutos antes.
 
-Al crear una orden, cada producto se descuenta con un `updateOne` condicionado a `stock >= cantidad`. Si algún producto no alcanza, se devuelve lo ya descontado y la compra se rechaza; si falla el guardado de la orden, también se devuelve el stock. Esto evita la sobreventa entre compras concurrentes, aunque no es una transacción multidocumento. Al cancelar se guarda el estado y luego se repone el stock consumido, incluido el contenido de los paquetes.
+7. **Dashboard (repositorio `PickarooFrontend`):** créalo como **Static Site** de Render con build `npm run build`, carpeta `dist`, la variable `VITE_GRAPHQL_URL=https://<tu-servicio>.onrender.com/` y una regla *Rewrite* de `/*` a `/index.html`. Después pon en la API `CORS_ORIGIN` con la URL del sitio, para que solo el dashboard pueda llamarla desde un navegador.
 
-## 7. Operaciones GraphQL
-
-El SDL es la referencia completa de argumentos y tipos. Las operaciones se organizan así:
-
-| Área | Queries | Mutations |
-|---|---|---|
-| Sesión | `me`, `myAccess`, `myMenu`, `canAccessRoute` | `login`, `logout` |
-| Usuarios | `users`, `user` | `createUser`, `addUserAddress`, `setDefaultAddress`, `removeUserAddress` |
-| Categorías | `categories`, `category` | `createCategory` |
-| Productos | `products`, `product` | `createProduct`, `updateProduct`, `setProductActive`, `setProductStock` |
-| Paquetes | `packages`, `package` | `createPackage`, `updatePackage`, `setPackageActive` |
-| Descuentos | Campos `discounts`, `activeDiscountPercent`, `effectivePrice` de `Product` | `addProductDiscount`, `removeProductDiscount` |
-| Sucursales | `stores`, `store` | `createStore`, `updateStore` |
-| Carrito | `cart` | `addToCart`, `setCartItemQuantity`, `removeFromCart`, `clearCart`, `checkoutCart` |
-| Pedidos | `quoteOrder`, `orders`, `order`, `orderByNumber`, `recentOrders` | `createOrder`, `updateOrderStatus`, `cancelOrder` |
-| Reparto | `availableDeliveries`, `myDeliveries`, `currentDelivery`, `driverLocation`; campos `driver`, `assignedAt` y `driverLocation` de `Order` | `acceptDelivery`, `releaseDelivery`, `reportDriverLocation` |
-| Listas | `shoppingLists`, `shoppingList` | `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
-| Analítica | `salesReport`, `packageComponentDemand` | — |
-
-`products` admite filtros por sucursal, categoría, búsqueda de texto y estado activo; `packages`, por sucursal y estado activo. `Store` expone `products`, `packages` y `categories`. Los reportes aceptan `storeId`. Productos, usuarios y pedidos usan `limit` y `offset`; el código limita el máximo de `limit` a 100, pero no implementa una validación completa de límites inferiores. Otros listados no están paginados.
-
-GraphQL permite seleccionar campos de respuesta. Sin embargo, los resolvers actuales no implementan DataLoader ni derivan proyecciones MongoDB de la selección del cliente; una consulta con muchas relaciones puede ejecutar lecturas adicionales por cada elemento.
-
-## 8. Consultas analíticas en MongoDB
-
-Los dos reportes son **por sucursal**. Sin `storeId` cubren todas las sucursales del alcance de quien consulta (ADMIN: todas; MANAGER: sus `WORKS_AT`); con `storeId`, esa sucursal, que debe estar en el alcance (si no, `FORBIDDEN` con `reason: STORE_NOT_ASSIGNED`). Cada fila trae `storeId` y `storeName`.
-
-### `salesReport(from, to, storeId)`
-
-Consolida las ventas de pedidos `DELIVERED` cuya **fecha de creación** está dentro del rango, con ambos extremos inclusivos.
-
-```text
-$match(sucursales del alcance) → $unwind(items) → $group(storeId, productId, packageId) → $sort(revenue)
-```
-
-Devuelve sucursal, tipo (`PRODUCT` o `PACKAGE`), identificador, nombre, cantidad, ingresos netos de partidas y número de pedidos distintos. Los ingresos no incluyen la tarifa de envío ni distribuyen el ingreso de un paquete entre su contenido.
-
-### `packageComponentDemand(from, to, storeId)`
-
-Calcula los productos necesarios para surtir paquetes de pedidos no cancelados. Incluye pedidos pendientes; no representa exclusivamente ventas entregadas.
-
-```text
-$match(pedidos de las sucursales del alcance)
-→ $unwind(items)
-→ $match(items.packageId existe)
-→ $unwind(items.contents)
-→ $group(storeId, productId)
-→ $lookup(products)
-→ $sort(quantityNeeded)
-```
-
-Multiplica la cantidad de cada producto del contenido por el número de paquetes comprados y devuelve:
-
-- `quantityNeeded`: unidades requeridas del producto.
-- `packagesSold`: cantidad de paquetes que lo incluyen dentro del rango consultado.
-- `inPackages`: número de paquetes distintos que lo incluyen.
-
-Es un reporte de demanda para planear compras; el stock ya se descuenta al vender. El nombre del producto se obtiene del catálogo actual. Las cantidades de diferentes unidades no deben sumarse como si fueran equivalentes.
-
-## 9. Bitácora de auditoría: RabbitMQ → ScyllaDB
-
-mongoAPI **nunca** escribe en ScyllaDB: publica cada evento en la cola durable `eventos-seguridad` (`RABBITMQ_QUEUE`, mensajes `persistent`) y sigue. `services/auditAPI` consume la cola y es el único servicio que escribe y lee ScyllaDB. Si RabbitMQ no está disponible el evento se descarta con un aviso: una caída del broker nunca interrumpe una compra o un login, y el productor reconecta solo (ver "Telemetría de seguridad asíncrona", más abajo).
-
-> La cola anterior, `pickaroo.events`, se abandona: en un RabbitMQ de desarrollo que ya la tenga, los mensajes que guarde no los consume nadie. Si tiene mensajes pendientes, bórrala desde el panel (`http://localhost:15672/` → *Queues* → `pickaroo.events` → *Delete*). Para conservar el nombre anterior basta `RABBITMQ_QUEUE=pickaroo.events` en los dos servicios.
->
-> **Si tu `services/mongoAPI/.env` o tu `services/auditAPI/.env` ya define `RABBITMQ_QUEUE=pickaroo.events`, borra o cambia esa línea**; mientras esté ahí, el cambio de nombre no tiene efecto (el `.env` manda sobre el valor por omisión). Al arrancar, mongoAPI registra `Cola "…" lista.` y auditAPI `Consumiendo la cola "…"`: comprueba que ambas muestren `eventos-seguridad`.
-
-### Eventos
-
-| Categoría | Eventos |
-|---|---|
-| `SECURITY` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (con el motivo real), `LOGOUT`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `SESSION_REVOKED`, `ACCESS_DENIED` (operación y motivo), `RBAC_UNAVAILABLE`, `TOKEN_REFRESHED` (`familyId`, `jti` nuevo), `REFRESH_FAILED` (con el motivo real), `REFRESH_REUSED` (`familyId`), `SESSIONS_REVOKED` (`logoutAllDevices`) |
-| `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED` |
-| `CATALOG` | `CATEGORY_CREATED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED` (cambios `{ from, to }`, p. ej. precio), `PRODUCT_ACTIVE_CHANGED`, `STOCK_SET`, `DISCOUNT_ADDED`, `DISCOUNT_REMOVED`, `PACKAGE_CREATED`, `PACKAGE_UPDATED`, `PACKAGE_ACTIVE_CHANGED` |
-| `ORDER` | `ORDER_CREATED`, `ORDER_STATUS_CHANGED` (`from → to` y quién), `ORDER_REJECTED` (`PRICE_CHANGED`, `QUOTE_*`, `CART_*`, `MIXED_STORES`, `STORE_MISMATCH`, stock insuficiente), `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` (objetivo la orden; `metadata.driverId` es el repartidor que la aceptó o al que se le quitó) |
-
-Los eventos de productos, paquetes, descuentos y stock (`CATALOG`) y los de órdenes `ORDER_CREATED`, `ORDER_STATUS_CHANGED`, `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` llevan la sucursal en `metadata.storeId`. `CATEGORY_CREATED` no la lleva (las categorías son globales) y `ORDER_REJECTED` tampoco (la compra no llegó a tener sucursal).
-
-`ACCESS_DENIED` y `ORDER_REJECTED` se registran en un solo lugar: un plugin de Apollo (`auditPlugin` en `infrastructure/events.js`) que revisa los errores de cada operación. Excepción: el `UNAUTHENTICATED` de `reportDriverLocation` no se registra (la app lo manda cada 3 s; ver sección 6, "Reparto: ubicación del repartidor"); su `FORBIDDEN` sí. Nunca se registran contraseñas, hashes ni tokens (ver "Qué lleva y qué no lleva cada evento").
-
-Sobre de cada mensaje:
-
-```javascript
-{
-  eventId: "uuid",            // lo genera el productor: idempotencia
-  type: "PRODUCT_UPDATED",
-  category: "CATALOG",
-  actorId: "<userId>" | "ANONYMOUS",
-  actorRole: "MANAGER",
-  targetType: "Product", targetId: "<productId>",
-  success: true,
-  reason: "Precio $289 → $299",
-  ip: "…", userAgent: "…",    // reenviados por el gateway
-  metadata: { changes: { price: { from: 289, to: 299 } } },
-  occurredAt: "2026-11-12T18:00:00.000Z"
-}
-```
-
-### Tablas en ScyllaDB (keyspace `auditoria`)
-
-Diseño por consulta: cada evento se escribe (batch con log) en las tablas que le corresponden, ordenadas de lo más reciente a lo más antiguo.
-
-| Tabla | Clave de partición | Responde | Consulta GraphQL |
-|---|---|---|---|
-| `events_by_day` | `(category, day)` | "eventos de seguridad de hoy" | `auditEvents(category, day, type, limit)`, `auditSummary(day)` |
-| `events_by_actor` | `(actor_id)` | "qué hizo este usuario" (no se escribe para `ANONYMOUS`) | `auditByActor(actorId, limit)` |
-| `events_by_target` | `(target_type, target_id)` | "historia de la orden X", "historial de precios del producto Y" | `auditByTarget(targetType, targetId, limit)` |
-| `logs_eventos` | `(fecha_dia, tipo_evento)` | "eventos de un tipo en un día" (es la tabla que se revisa con `cqlsh`) | ninguna: no la lee la API, es la vista directa de la bitácora |
-
-- `day` es la fecha UTC del evento (`YYYY-MM-DD`).
-- `AuditEvent.actor` es la entidad `User` federada: el gateway la completa con el subgrafo `pickaroo` (nombre, correo…).
-- El worker (`worker-auditoria.js`, prefetch 50, `ack` manual) hace `ack` solo después de escribir. Si la escritura falla, el mensaje vuelve a la cola (`nack` con reencolado) tras 5 segundos. Si ScyllaDB no está listo al arrancar, auditAPI no consume y los eventos esperan en RabbitMQ.
-- El `eventId` lo pone el productor, así que un mensaje reentregado reescribe la misma fila. Los mensajes del formato anterior (`{ event, payload }`) también se aceptan.
-- auditAPI valida el mismo JWT y la misma sesión de Redis que mongoAPI, y exige el permiso `audit:view` (solo ADMIN).
-
-#### `logs_eventos`: diseño Query-First
-
-La pregunta que manda es **"¿qué eventos de tipo X hubo el día Y?"** (por ejemplo, todos los `LOGIN_FAILED` de hoy). El modelo sale de ella:
-
-- **Clave de partición compuesta `((fecha_dia, tipo_evento))`.** Toda la respuesta vive en una sola partición, así que la consulta lee un único nodo y sin `ALLOW FILTERING`. Una partición solo guarda un tipo en un día: está acotada y no crece sin límite como lo haría una partición por tipo solo. Separar por tipo también reparte la escritura entre muchas particiones (un pico de `LOGIN_FAILED` no satura a las particiones de otros tipos).
-- **Clustering `(timestamp, evento_id)`.** `timestamp` ordena por hora; `evento_id` (`timeuuid`) desempata eventos del mismo instante, de modo que dos eventos con la misma marca de tiempo no se pisan.
-- **Orden físico `CLUSTERING ORDER BY (timestamp DESC, evento_id DESC)`.** Lo más reciente se lee primero y sin ordenar en memoria: el disco ya está en ese orden.
-- **Escritura idempotente.** `evento_id` es un `timeuuid` derivado del `eventId` del productor (la hora es la de `occurredAt`; el resto sale de su sha1). Un mensaje que RabbitMQ reentrega reescribe la misma fila en lugar de duplicarla.
-- Se escribe en el mismo batch con log que las otras tres tablas, con sentencias preparadas (`prepare: true`) y `ack` solo cuando ScyllaDB confirmó (`services/auditAPI/src/worker-auditoria.js`).
-
-Comandos para revisarla (ScyllaDB debe estar arriba y el worker haber guardado algún evento):
-
-```bash
-# Los últimos eventos guardados
-docker exec -it pickaroo-scylladb cqlsh -e "SELECT * FROM auditoria.logs_eventos LIMIT 20;"
-
-# Los LOGIN_FAILED de un día, del más reciente al más antiguo
-docker exec -it pickaroo-scylladb cqlsh -e "SELECT * FROM auditoria.logs_eventos WHERE fecha_dia = '2026-11-18' AND tipo_evento = 'LOGIN_FAILED';"
-
-# La definición (clave de partición, clustering y orden físico)
-docker exec -it pickaroo-scylladb cqlsh -e "DESCRIBE TABLE auditoria.logs_eventos;"
-```
-
-**Keyspace.** El keyspace por omisión es `auditoria` (`SCYLLADB_KEYSPACE` lo cambia). Versiones anteriores usaban `pickaroo_audit`; en las bases de desarrollo que ya existen ese keyspace queda abandonado: su historial sigue ahí, pero la API no lo ve hasta que se vuelva a poner `SCYLLADB_KEYSPACE=pickaroo_audit`. `auditoria` empieza vacío: `logs_eventos` y las otras tres tablas solo contienen los eventos guardados desde el cambio.
-
-### Telemetría de seguridad asíncrona (Bloque B: RabbitMQ)
-
-Esta sección relaciona el enunciado del Bloque B ("Telemetría de Seguridad Asíncrona con RabbitMQ") con el código. La API publica los eventos de seguridad en una cola y un worker aparte los consume; la petición del usuario nunca espera ni depende de RabbitMQ.
-
-| Enunciado | Implementación |
-|---|---|
-| Productor `rabbitmq.js` | `services/mongoAPI/src/infrastructure/rabbitmq.js`: conexión, `assertQueue` durable, publicación `persistent`, reconexión. `infrastructure/events.js` arma el evento (`emitEvent`) y llama a `publish`; `infrastructure/security-events.js` tiene las fábricas de los cuatro eventos |
-| Cola `eventos-seguridad` | Valor por omisión en productor y worker; `RABBITMQ_QUEUE` lo cambia en los dos (`services/auditAPI/src/queue.js` y `rabbitmq.js` comparten el mismo valor; `scripts/queue-name.test.js` lo comprueba) |
-| Eventos `LOGIN_FAILED`, `LOGIN_SUCCESS`, `USER_REGISTERED`, `ROLE_CHANGED` | Mismos nombres en el código: `login` (`auth.js`) emite `LOGIN_FAILED` y `LOGIN_SUCCESS`; `createUser` (`index.js`) emite `USER_REGISTERED`; `assignRole` (`auth.js`, cuando un administrador cambia el rol de un usuario) emite `ROLE_CHANGED`. Los dos últimos viajan con `category: "ADMIN"`; los de login, con `"SECURITY"`. Los demás eventos de la sección "Eventos" usan la misma cola |
-| Sin contraseñas ni tokens (CWE-532) | Ver "Qué lleva y qué no lleva cada evento" |
-| Worker con prefetch 50 y `ack`/`nack` manual | `services/auditAPI/src/worker-auditoria.js` (el servicio auditAPI): `prefetch(50)` (`RABBITMQ_PREFETCH`), `ack` tras escribir en ScyllaDB, `nack` con reencolado tras 5 s si la escritura falla; un mensaje que no es JSON válido se confirma y se descarta; un evento que falla 5 veces seguidas al guardarse (mismo `eventId`) se descarta con `nack` sin reencolar y una línea de error, para que un mensaje venenoso no se reintente para siempre. Si el canal o la conexión se cierran, el worker reconecta con un único bucle de reintento (cada 5 s). `RABBITMQ_PREFETCH` solo acepta enteros decimales de 1 a 65535; otro valor usa 50 y deja un aviso |
-| Log de cada evento en consola | El worker imprime una línea por evento (abajo) |
-| Fail-safe con el broker caído | Un login válido sigue funcionando y solo se registra un aviso (abajo) |
-
-#### Qué lleva y qué no lleva cada evento
-
-| Evento | Quién y cuándo | `actorId` / `actorRole` | `reason` | `metadata` |
-|---|---|---|---|---|
-| `LOGIN_FAILED` | `login` con correo inexistente, contraseña incorrecta o cuenta desactivada | el usuario (o `ANONYMOUS`) | texto fijo: `Correo no registrado`, `Contraseña incorrecta` o `Cuenta desactivada` | `{ email }` (el correo normalizado; si lo escrito no tiene `@`, se guarda `[invalid-email]` porque suele ser una contraseña escrita en el campo equivocado) |
-| `LOGIN_SUCCESS` | `login` correcto | el usuario y su rol | `Autenticación correcta` | `{ jti, familyId, permissions, stores }` (identificadores y conteos) |
-| `USER_REGISTERED` | `createUser`: registro abierto o alta por un administrador | quien lo hizo | `Registro abierto` o `Alta hecha por un administrador` | `{ email, role }` |
-| `ROLE_CHANGED` | `assignRole` | el administrador; objetivo: el usuario | `Rol X → Y` | `{ from, to }` |
-
-Todos llevan además `eventId`, `ip`, `userAgent`, `success` y `occurredAt` (ver el sobre de la sección "Eventos"). **Nunca** llevan la contraseña (ni la escrita ni su hash), el JWT ni el refresh token. Tres capas:
-
-1. Las fábricas de `security-events.js` no reciben esos datos: no hay por dónde colarlos. El `reason` de `LOGIN_FAILED` es un texto fijo, no repite lo que escribió el usuario.
-2. `emitEvent` trunca cada texto a 512 caracteres (`ip` y `userAgent`, a 256) antes de revisarlo y pasa `metadata` por `scrubMetadata`: borra, a cualquier profundidad, las claves que coincidan con `/pass(word)?|token|secret|hash|authorization|jwt|refresh/i` (excepto los identificadores `jti`, `familyId` y el conteo `refreshFamilies`) y tacha con `[REDACTED]` los valores con forma de JWT, de hash `scrypt$…` o de refresh token (también en `reason`).
-El login rechaza con `INVALID_CREDENTIALS`, sin consultar la base, un correo de más de 320 caracteres (también queda como `LOGIN_FAILED`, truncado).
-3. El worker no imprime `metadata`, `reason` ni `userAgent`.
-
-Línea del worker por cada evento (los campos van sin saltos de línea ni caracteres de control, con tope de 80 caracteres y sin marcas bidireccionales ni de ancho cero, para que un valor hostil no falsifique líneas del log):
-
-```
-📥 [SECURITY] LOGIN_FAILED actor=ANONYMOUS role=- success=false ip=::1 at=2026-11-17T18:00:00.000Z → ScyllaDB
-```
-
-#### Fail-safe y reconexión del productor
-
-- `initEvents()` no bloquea el arranque ni lanza: si RabbitMQ no responde, la API arranca y reintenta.
-- Si el broker se cae (o nunca estuvo), `publish` descarta el evento sin esperar y deja **un solo** aviso por caída (`⚠️  RabbitMQ no disponible…`), no uno por evento. La petición (login, compra…) no se retrasa ni falla.
-- La reconexión es automática con espera exponencial: 1 s, 2 s, 4 s… hasta 30 s; al reconectar vuelve a 1 s, se registra `🔁 RabbitMQ reconectado` y se arma de nuevo el aviso único para la siguiente caída. Mientras el broker no responda, el motivo de cada reintento fallido se repite como mucho una vez por minuto. Si el canal se llena (`sendToQueue` devuelve `false`) o el broker bloquea la conexión (`blocked`), los eventos también se omiten, con un solo aviso, hasta el `drain` / `unblocked`. Los eventos publicados durante la caída se pierden (no hay buffer): es telemetría, no una cola de negocio.
-
-#### Cómo comprobar cada fila de validación
-
-Requisitos: `docker compose up -d`, las dependencias instaladas y `SEED=true` en `services/mongoAPI/.env` la primera vez (usuarios de la sección 11). Panel de RabbitMQ: `http://localhost:15672/`, usuario `guest`, contraseña `guest` (las de `docker-compose.yml`). Las peticiones van al Gateway (`http://localhost:4000/`); abajo, con `curl`:
-
-```bash
-# Login con la contraseña equivocada
-curl -s http://localhost:4000/ -H "content-type: application/json" \
-  -d '{"query":"mutation($i: LoginInput!){ login(input:$i){ token } }","variables":{"i":{"email":"admin@carnyfrut.mx","password":"incorrecta-123"}}}'
-```
-
-1. **Credenciales incorrectas: error al cliente y `LOGIN_FAILED` en RabbitMQ.** Para ver el mensaje en la cola el worker (auditAPI) debe estar detenido; si no, lo consume al instante. El Gateway necesita a auditAPI para componer el esquema al arrancar, así que se levantan los tres en terminales separadas (`npm run dev:campamentos`, `npm run dev:auditoria`, `npm run dev:gateway`) y, cuando el Gateway ya responde, se detiene solo la terminal de auditAPI con Ctrl+C. Ejecutar el `curl` de arriba: responde con `extensions.code` `INVALID_CREDENTIALS` ("Credenciales inválidas.") y, en el panel, *Queues → eventos-seguridad* pasa a **Ready: 1**.
-2. **El JSON del mensaje no tiene contraseña.** En *Queues → eventos-seguridad → Get messages* (Ack mode: `Nack message requeue true`, Messages: 1) el cuerpo es el sobre con `"type":"LOGIN_FAILED"`, `"reason":"Contraseña incorrecta"` y `"metadata":{"email":"admin@carnyfrut.mx"}`; no existe ningún campo `password` y el texto `incorrecta-123` no aparece. Con `Nack message requeue true` el mensaje se queda en la cola.
-3. **Arrancar el worker: loguea cada evento y la cola baja a 0.** Con mensajes acumulados (repetir el paso 1 y hacer también un login válido, `admin@carnyfrut.mx` / `Admin1234`, para tener `LOGIN_SUCCESS`), arrancar el worker, que es el servicio auditAPI: `npm run dev:auditoria` (necesita ScyllaDB arriba). Imprime una línea `📥 [SECURITY] … → ScyllaDB` por evento y en el panel *Ready* y *Unacked* llegan a 0. Los eventos quedan en ScyllaDB: `auditEvents(category: SECURITY, day: …, type: "LOGIN_FAILED")` (permiso `audit:view`, ADMIN).
-4. **Broker detenido: un login válido sigue funcionando.** Con la API en marcha: `docker stop pickaroo-rabbitmq`. Hacer un login con credenciales válidas (`admin@carnyfrut.mx` / `Admin1234`): responde con el token normalmente y la consola de mongoAPI muestra un único `⚠️  RabbitMQ no disponible…` por caída (mientras tanto reintenta con espera creciente). Después `docker start pickaroo-rabbitmq`: en unos segundos aparece `🔁 RabbitMQ reconectado` y los eventos nuevos vuelven a llegar a la cola. Nunca usar `docker compose down -v`: borra los volúmenes con los datos.
-
-Para ver `USER_REGISTERED` (mutación `createUser`, registro abierto) y `ROLE_CHANGED` (`assignRole` con el token del administrador) basta ejecutarlas con la misma preparación.
-
-Pruebas unitarias (sin Docker): `services/mongoAPI/test/domain/rabbitmq.test.js` (cola por omisión y `RABBITMQ_QUEUE`, espera exponencial, un aviso por caída, reconexión), `security-events.test.js` (limpieza de secretos y cuatro eventos sin datos sensibles), `services/auditAPI/test/worker-auditoria.test.js` (línea de log, `ack`/`nack`, prefetch) y `scripts/queue-name.test.js`.
-
-## 10. Configuración y ejecución local
-
-### Requisitos
-
-- Node.js compatible con las versiones de Apollo Server declaradas en los paquetes.
-- npm con soporte para workspaces.
-- Docker Desktop o un motor Docker con Docker Compose activo.
-- Puertos `27017`, `5672`, `15672`, `6379`, `8001`, `7474`, `7687`, `9042`, `4000`, `4001` y `4003` disponibles.
-
-### Instalar dependencias
-
-Desde la raíz de PickarooAPI:
-
-```bash
-npm install
-```
-
-El proyecto utiliza workspaces para `gateway` y `services/*`. También existe `npm run install:all`, que ejecuta `npm install`. El `.gitignore` actual excluye `package-lock.json`; la instalación no queda fijada por un lockfile versionado en el repositorio.
-
-### Variables de mongoAPI
-
-Crear **`services/mongoAPI/.env`**:
-
-```dotenv
-MONGODB_URI=mongodb://admin:CONTRASENA_DEL_COMPOSE@localhost:27017/pickaroodb?authSource=admin
-PORT_CAMPAMENTOS=4001
-RABBITMQ_URL=amqp://guest:guest@localhost:5672
-RABBITMQ_QUEUE=eventos-seguridad
-REDIS_URL=redis://default:pickaroo123@localhost:6379
-JWT_SECRET=CAMBIAR_POR_UN_SECRETO_LARGO_Y_ALEATORIO
-JWT_TTL_SECONDS=3600
-REFRESH_TTL_SECONDS=2592000
-REFRESH_REUSE_GRACE_SECONDS=10
-SEED=false
-```
-
-`REDIS_URL` coincide con la contraseña (`--requirepass`) del servicio `redis` del Compose y es también el valor de respaldo del código. `JWT_SECRET` debe definirse: si falta, el servicio genera uno aleatorio al arrancar y todos los tokens dejan de ser válidos en cada reinicio. `JWT_TTL_SECONDS` es la vida del token de acceso y de su sesión (1 hora por omisión); `REFRESH_TTL_SECONDS`, la de cada refresh token (30 días por omisión; cada canje entrega uno con la vida completa); `REFRESH_REUSE_GRACE_SECONDS`, la ventana de gracia de un canje (10 s por omisión, 0 la desactiva). Para generar uno:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
-```
-
-Neo4j (los valores de respaldo coinciden con el Compose):
-
-```dotenv
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=pickaroo123
-```
-
-Opcionales: `CACHE_TTL_PRODUCT` (120), `CACHE_TTL_USER` (3600), `DRIVER_LOCATION_TTL_SECONDS` (600; vida de la última ubicación del repartidor, entero de 1 a 86400: cualquier otro valor usa el de 600) y `CACHE_DEBUG=true`.
-
-`npm run migrate` (desde la raíz) aplica las migraciones de datos con este mismo `MONGODB_URI`, sin arrancar la API. No hace falta en el uso normal: mongoAPI las corre al arrancar.
-
-### Variables de auditAPI
-
-auditAPI lee el `.env` de la raíz (si existe), **`services/auditAPI/.env`** y, para lo que no defina, **`services/mongoAPI/.env`**: así comparte `JWT_SECRET` y `REDIS_URL` sin copiarlos. En producción ambos servicios deben recibir el mismo `JWT_SECRET`.
-
-```dotenv
-PORT_AUDITORIA=4003
-SCYLLADB_CONTACT_POINTS=127.0.0.1
-SCYLLADB_PORT=9042
-SCYLLADB_KEYSPACE=auditoria
-RABBITMQ_URL=amqp://guest:guest@localhost:5672
-# RABBITMQ_QUEUE=eventos-seguridad  (por omisión; debe ser el mismo valor que en mongoAPI)
-# RABBITMQ_PREFETCH=50              (por omisión)
-```
-
-Sustituir `CONTRASENA_DEL_COMPOSE` por el valor de `MONGO_INITDB_ROOT_PASSWORD` del YAML. Si contiene caracteres reservados de una URI, deben codificarse. El usuario y contraseña deben coincidir con los que inicializaron el volumen de MongoDB; editar el YAML no cambia automáticamente las credenciales de un volumen existente.
-
-El valor de respaldo del código es `mongodb://localhost:27017/pickaroodb`, sin autenticación. Para el MongoDB autenticado del Compose se necesita la URI completa.
-
-### Variables del Gateway
-
-Crear **`gateway/.env`**:
-
-```dotenv
-PORT_GATEWAY=4000
-PORT_CAMPAMENTOS=4001
-PORT_AUDITORIA=4003
-```
-
-`PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Debe coincidir en ambos archivos. Cada proceso carga primero el `.env` de la **raíz** del repositorio, si existe (servicios alojados; plantilla `.env.example` de la raíz), y después el `.env` de su carpeta, sin pisar lo ya definido: el de la raíz gana y los de cada servicio completan lo demás (`JWT_SECRET`, `SEED`, puertos...). Sin `.env` en la raíz, todo sale de estos archivos, como antes. Al arrancar, cada proceso registra qué `.env` leyó. `PICKAROO_SKIP_DOTENV=1` no lee ninguno y `DOTENV_CONFIG_PATH=<ruta>` lee solo ese.
-
-### Levantar servicios
-
-Desde la raíz:
-
-```bash
-docker compose up -d
-npm run dev
-```
-
-`npm run dev` arranca mongoAPI, auditAPI y el Gateway. Para arrancarlos por separado, cada uno en su terminal:
-
-```bash
-npm run dev:campamentos
-```
-
-```bash
-npm run dev:auditoria
-```
-
-```bash
-npm run dev:gateway
-```
-
-ScyllaDB tarda alrededor de un minuto en aceptar conexiones después de `docker compose up`; auditAPI reintenta solo y empieza a consumir cuando está listo.
-
-El comando `dev:campamentos` apunta a `services/mongoAPI`; no se debe sustituir por un nombre de script que no esté definido en `package.json`.
-
-### Pruebas
-
-Desde la raíz, sin levantar Docker:
+## Pruebas
 
 ```bash
 npm test
 ```
 
-Ejecuta las pruebas unitarias de configuración (`gateway/test/`, `services/auditAPI/test/` y `scripts/*.test.js`: puertos, subgrafos, ScyllaDB y arranque de producción), las del dominio y del contrato de errores (`services/mongoAPI/test/`, con el ejecutor integrado de Node; incluye una guardia estática que revisa el código de ambos subgrafos), `npm run schema:check` y `npm run rbac:check`, de modo que un `schema/api.graphql` o un `scripts/init-rbac.cql` desactualizados también hacen fallar el comando. Termina con código distinto de cero si algo falla.
-
-| Servicio | Dirección local |
-|---|---|
-| Gateway GraphQL | `http://localhost:4000/` |
-| Subgrafo mongoAPI | `http://localhost:4001/graphql` |
-| Subgrafo auditAPI | `http://localhost:4003/graphql` |
-| MongoDB | `localhost:27017`, base recomendada `pickaroodb` |
-| RabbitMQ AMQP | `localhost:5672` |
-| Panel RabbitMQ | `http://localhost:15672/` |
-| Redis Stack | `localhost:6379` |
-| RedisInsight | `http://localhost:8001/` |
-| Neo4j Browser | `http://localhost:7474/` (usuario `neo4j`) |
-| Neo4j Bolt | `localhost:7687` |
-| ScyllaDB (CQL) | `localhost:9042`, keyspace `auditoria` |
-
-El Gateway intenta componer los subgrafos hasta 15 veces, con una espera de dos segundos entre fallos. mongoAPI y auditAPI deben estar disponibles dentro de ese periodo (auditAPI responde aunque ScyllaDB aún no esté listo).
-
-### Pruebas de integración
-
-Con el Compose arriba (`docker compose up -d`), desde la raíz:
+Pruebas unitarias, sin Docker ni bases de datos. También comprueba que `schema/api.graphql` y `scripts/init-rbac.cql` estén al día con el código.
 
 ```bash
 npm run test:integration
 ```
 
-Prueban la API completa por HTTP, a través de un Gateway propio y con los usuarios del seed: inicio de sesión por rol, el modelo RBAC en Neo4j (restricciones, `MenuNode`, `CAN_ACCESS` de cada ruta, `canAccessRoute` y `myMenu` por rol, y que `scripts/init-rbac.cql` deja el mismo catálogo que `bootstrapRbac`), refresh tokens (rotación, ventana de gracia, reutilización, canjes simultáneos, vencimiento, cierre de sesión por dispositivo y en todos, revocación por cambios de acceso, TTL de cada clave en Redis), permisos por familia y por sucursal, catálogo, carrito y compra con cotización, ciclo de pedidos, reparto (entregas disponibles, aceptaciones simultáneas, una entrega activa por repartidor, liberar, la ruta del repartidor asignado), ubicación del repartidor (quién reporta y quién lee, validación, límite de 1 por segundo, TTL, un solo reloj con puntos guardados del futuro, borrado al entregar o cancelar, que la bitácora no se llene y la escritura atómica en Redis), bitácora, el marketplace (catálogo, carrito, compras, permisos y reportes por sucursal) y la migración de `storeId` (corre `migrate.js` dos veces contra `pickaroodb_it`). Están en `test/integration/` (fuera de `services/mongoAPI/test/`, así `npm test` sigue siendo rápido y sin Docker) y usan el ejecutor integrado de Node. Una corrida tarda alrededor de minuto y medio (la prueba de vencimiento del refresh token espera a que caduque).
-
-- **Qué arranca:** su propia copia de mongoAPI, auditAPI y el Gateway como procesos `node` (sin `--watch`) en los puertos 5001, 5003 y 5000, con la base `pickaroodb_it` sembrada (`SEED=true`), un `JWT_SECRET` nuevo en cada corrida, `REFRESH_TTL_SECONDS=10` (para probar el vencimiento), `REFRESH_REUSE_GRACE_SECONDS=2` (para probar lo que pasa después de la ventana), `DRIVER_LOCATION_TTL_SECONDS=120` (distinto del de 600 para comprobar que la clave usa el configurado) y la base lógica 1 de Redis (la 0 es la del dev). Neo4j, RabbitMQ (cola `eventos-seguridad`) y ScyllaDB son los mismos contenedores. La configuración va en el entorno de cada proceso: no lee ni escribe archivos `.env`. La contraseña de MongoDB sale de `docker-compose.yml` (o de `IT_MONGO_PASSWORD`) y no se imprime. Espera el `Seed OK` y a que el Gateway responda; al terminar, también si una prueba falla o con Ctrl+C, detiene sus procesos. Los puertos se cambian con `IT_GATEWAY_PORT`, `IT_MONGOAPI_PORT` e `IT_AUDITAPI_PORT`.
-- **No toca los datos del dev:** puede correr con `npm run dev` levantado. Antes y después compara los documentos por colección de `pickaroodb`, las sucursales en Neo4j y que el Gateway de `:4000` responda; si algo cambió, la corrida falla (usar la app del dev mientras corre también lo marcaría).
-- **Limpieza:** borra de Neo4j los nodos `User` y `Store` con los ids de `pickaroodb_it`; de Redis, las sesiones (por `jti`), los refresh tokens con sus marcas de usado, sus registros de gracia y sus familias, carritos, cotizaciones, ubicaciones del repartidor (`driver:loc:<orderId>`), pedidos recientes y copias de caché de esos ids; y elimina `pickaroodb_it`. Si una corrida anterior quedó a medias, limpia sus restos al empezar. El catálogo RBAC de Neo4j (roles, permisos, rutas y menú) es compartido: el mongoAPI de pruebas lo vuelve a escribir igual al arrancar, y la prueba del script lo aplica dos veces y termina con `bootstrapRbac`.
-- **Lo que no se limpia:** las filas de auditoría en ScyllaDB (la bitácora es inmutable) y los mensajes de RabbitMQ. El auditAPI del dev y el de pruebas consumen la misma cola y escriben en la misma ScyllaDB, así que cualquiera de los dos puede guardar un evento de la corrida; las pruebas de bitácora consultan hasta que aparece.
-- **Sin Docker:** si un servicio del Compose no responde, las pruebas se omiten con un mensaje (`integration tests skipped: MongoDB not reachable on localhost:27017`) y el comando termina con código 0. Nunca arranca Docker ni contenedores.
-
-### Persistencia y apagado
-
-Compose utiliza `mongo:8.0`, `rabbitmq:3.13-management`, `redis/redis-stack:latest`, `neo4j:5.26` y `scylladb/scylla:5.4` (modo desarrollo, 1 CPU, 750 MB), con la red `pickaroo-network` y los volúmenes:
-
-- `mongodb_data`, montado en `/data/db`.
-- `rabbitmq_data`, montado en `/var/lib/rabbitmq`.
-- `redis_data`, montado en `/data` (Redis con `--appendonly yes`, así las sesiones sobreviven a un reinicio del contenedor).
-- `neo4j_data`, montado en `/data` del contenedor de Neo4j.
-- `scylla_data`, montado en `/var/lib/scylla`.
-
-```bash
-docker compose ps
-docker compose logs --tail=100 mongodb rabbitmq redis neo4j scylladb
-docker compose down
-```
-
-`down` conserva los volúmenes; `down -v` los elimina (y con ellos las sesiones y el caché). MongoDB está configurado como standalone, sin replica set. Si el MongoDB, RabbitMQ, Redis, Neo4j o ScyllaDB de HITO1 (o de otro proyecto) sigue publicando los puertos `27017`, `5672`, `6379`, `8001`, `7474`, `7687` o `9042`, ambos Compose no podrán utilizarlos simultáneamente.
-
-## 11. Datos de demostración
-
-Para habilitar el seed, establecer `SEED=true` en el `.env` de mongoAPI y reiniciar ese proceso. La carga se ejecuta después de iniciar el servidor, por lo que debe esperarse al mensaje `Seed OK` antes de consultar los ejemplos.
-
-En una base vacía crea dos negocios independientes del marketplace:
-
-- La sucursal `CARNYFRUT Centro`, con tarifa de reparto de $35 y envío gratuito desde $400 después de descuentos.
-- La sucursal `Frutería La Huerta` (Calle Libertad 450, Col. Obrera), con tarifa de reparto de $25 y envío gratuito desde $250.
-- Ocho usuarios de demostración (contraseñas solo de desarrollo). El seed asigna la contraseña también a usuarios demo ya existentes que no tengan una.
-
-  | Correo | Rol | Sucursal (`WORKS_AT`) | Contraseña | Variable para cambiarla |
-  |---|---|---|---|---|
-  | `admin@carnyfrut.mx` | ADMIN | todas (`scope:all_stores`) | `Admin1234` | `SEED_ADMIN_PASSWORD` |
-  | `gerente@carnyfrut.mx` | MANAGER | CARNYFRUT Centro | `Manager1234` | `SEED_MANAGER_PASSWORD` |
-  | `empleado@carnyfrut.mx` | STAFF | CARNYFRUT Centro | `Staff1234` | `SEED_STAFF_PASSWORD` |
-  | `repartidor@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY_PASSWORD` |
-  | `repartidor2@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY2_PASSWORD` |
-  | `gerente@lahuerta.mx` | MANAGER | Frutería La Huerta | `Manager1234` | `SEED_HUERTA_MANAGER_PASSWORD` |
-  | `empleado@lahuerta.mx` | STAFF | Frutería La Huerta | `Staff1234` | `SEED_HUERTA_STAFF_PASSWORD` |
-  | `cliente@demo.mx` | CUSTOMER (con dirección predeterminada) | — | `Cliente1234` | `SEED_CUSTOMER_PASSWORD` |
-
-- En Neo4j, los ocho usuarios con su rol y el personal asignado a su sucursal (`WORKS_AT`). Un rol ya existente en el grafo no se cambia. Si Neo4j no está arriba durante el seed, el personal queda sin sucursal hasta volver a ejecutarlo.
-- Cuatro categorías globales: Carnes, Frutas, Verduras y Abarrotes.
-- En CARNYFRUT Centro: once productos y un paquete familiar para carne asada con ocho productos; una promoción del 15% incrustada en el producto Plátano.
-- En Frutería La Huerta: seis productos de Frutas y Verduras (manzana, naranja, aguacate, jitomate, chile jalapeño y papa) y el paquete "Canasta para guacamole y salsa" con tres de ellos.
-
-Con dos repartidores en CARNYFRUT Centro se puede ver la carrera por una orden: los dos aceptan la misma orden lista y solo uno gana (el otro recibe `ORDER_NOT_AVAILABLE`, `TAKEN`).
-
-El seed no crea pedidos ni listas de compra. Busca registros existentes por nombre o correo (productos y paquetes, por nombre dentro de su sucursal) y no sobrescribe sus datos comerciales. Esta estrategia evita duplicados en ejecuciones secuenciales normales, pero los nombres de producto, paquete y sucursal no tienen un índice único que garantice lo mismo ante ejecuciones concurrentes.
-
-> **Bases creadas antes del marketplace:** los productos y paquetes sin `storeId` se asignan solos a la sucursal activa más antigua al arrancar (sección 3, "Migración al marketplace").
->
-> **Bases creadas antes de este modelo:** los documentos con `slug`, `kind`, `components`, `discountPercentage` o la dirección de sucursal como texto no son compatibles. En desarrollo, vaciar la base (`docker compose exec mongodb mongosh -u admin -p --authenticationDatabase admin pickaroodb --eval "db.dropDatabase()"`) y volver a cargar el seed.
-
-Los datos, precios y cantidades del seed son demostrativos. No equivalen a los 14 productos y seis portafolios preparados en HITO1. Después de cargar los ejemplos puede establecerse `SEED=false` para evitar repetir el proceso en cada arranque.
-
-## 12. Ejemplos de uso
-
-Ejecutar las operaciones en el Gateway. Los identificadores de los ejemplos deben sustituirse por los obtenidos de la base actual.
-
-### Iniciar sesión
-
-La mayoría de las operaciones requieren sesión (ver la tabla de permisos en la sección 2). Para el seed:
-
-```graphql
-mutation Login($input: LoginInput!) {
-  login(input: $input) {
-    token
-    expiresIn
-    refreshToken
-    refreshExpiresIn
-    user { id name role }
-  }
-}
-```
-
-Variables: `{ "input": { "email": "admin@carnyfrut.mx", "password": "Admin1234" } }`.
-
-Copiar `token` y enviarlo en cada petición como encabezado `Authorization: Bearer <token>` (en Apollo Sandbox, pestaña *Headers*). `query { me { id name role } }` confirma la sesión y `mutation { logout }` la revoca.
-
-Para seguir sin la contraseña cuando el token vence, canjear el refresh token (sin encabezado `Authorization`) y guardar el par nuevo: el anterior ya no sirve.
-
-```graphql
-mutation Refresh($token: String!) {
-  refreshToken(token: $token) { token expiresIn refreshToken refreshExpiresIn }
-}
-```
-
-`mutation { logout(refreshToken: "…") }` cierra la sesión y además revoca ese dispositivo; `mutation { logoutAllDevices }` cierra todas las sesiones del usuario.
-
-Las demás consultas de este apartado se ejecutan con ese encabezado; el catálogo (`products`, `packages`, `stores`) y `quoteOrder` también funcionan sin él. Para `users`, los reportes y las mutaciones de catálogo se necesita el token del administrador; para `createOrder` y las listas, el del cliente (o el del administrador).
-
-### Explorar catálogo y paquetes
-
-```graphql
-query Catalogo {
-  products(limit: 20, offset: 0) {      # todas las sucursales activas; storeId: "ID_SUCURSAL" para una
-    id
-    name
-    unit
-    price
-    effectivePrice
-    activeDiscountPercent
-    imageUrl
-    stock
-    store { id name }
-    category { id name }
-  }
-  packages {
-    id
-    name
-    price
-    availableStock
-    alaCarteTotal
-    savings
-    store { id name }
-    items {
-      quantity
-      product { id name unit }
-    }
-  }
-  stores {
-    id name address { street city } deliveryFee freeDeliveryThreshold
-    categories { id name }
-    products(limit: 5) { id name price }
-  }
-  users(limit: 10) { id name addresses { id label street isDefault } } # solo ADMIN
-}
-```
-
-### Cotizar un carrito
-
-```graphql
-query Cotizar($input: QuoteInput!) {
-  quoteOrder(input: $input) {
-    mode
-    subtotal
-    discountTotal
-    deliveryFee
-    total
-    items { type name quantity unitPrice discountPercent lineTotal }
-  }
-}
-```
-
-Variables (cada partida lleva `productId` **o** `packageId`, todas de la misma sucursal; `storeId` es opcional y, si se manda, debe ser la de los artículos):
-
-```json
-{
-  "input": {
-    "mode": "PICKUP",
-    "storeId": "ID_SUCURSAL",
-    "items": [
-      { "packageId": "ID_PAQUETE", "quantity": 1 },
-      { "productId": "ID_PRODUCTO", "quantity": 2 }
-    ]
-  }
-}
-```
-
-### Crear una orden
-
-Esta operación persiste una orden y descuenta stock; no es una consulta de prueba sin efectos. Los valores de enum (`mode`) van sin comillas cuando se escriben directamente en la operación.
-
-```graphql
-mutation Comprar($input: CreateOrderInput!) {
-  createOrder(input: $input) {
-    id
-    number
-    status
-    subtotal
-    discountTotal
-    deliveryFee
-    total
-    items { type name quantity lineTotal contents { quantity product { name } } }
-  }
-}
-```
-
-Variables:
-
-```json
-{
-  "input": {
-    "userId": "ID_USUARIO",
-    "mode": "PICKUP",
-    "storeId": "ID_SUCURSAL",
-    "idempotencyKey": "compra-ejemplo-001",
-    "items": [
-      { "packageId": "ID_PAQUETE", "quantity": 1 }
-    ]
-  }
-}
-```
-
-### Comprar con el carrito (Redis)
-
-Con el token del cliente:
-
-```graphql
-mutation { addToCart(packageId: "ID_PAQUETE", quantity: 1) { itemCount } }
-```
-
-```graphql
-query Carrito {
-  cart(mode: PICKUP) {
-    items { type quantity available product { name } package { name } }
-    unavailable { name reason availableQuantity }
-    quote { quoteId expiresAt subtotal discountTotal deliveryFee total }
-    quoteError
-  }
-}
-```
-
-```graphql
-mutation Pagar($input: CheckoutCartInput!) {
-  checkoutCart(input: $input) { id number total status }
-}
-```
-
-Variables: `{ "input": { "mode": "PICKUP", "quoteId": "QUOTE_ID_DEL_CARRITO", "idempotencyKey": "carrito-001" } }`.
-
-Si un administrador cambió un precio entre la consulta del carrito y el pago, la respuesta es un error `PRICE_CHANGED` con `extensions.newQuote`; se repite `checkoutCart` con `newQuote.quoteId` para aceptar el total nuevo.
-
-### Asociar una imagen
-
-```graphql
-mutation Imagen($id: ID!, $input: ProductUpdateInput!) {
-  updateProduct(id: $id, input: $input) {
-    id
-    name
-    imageUrl
-  }
-}
-```
-
-Enviar en `input` un objeto con `imageUrl` igual a la URL pública real de la imagen. Para un paquete se usa `updatePackage` con `PackageUpdateInput`.
-
-### Reportes
-
-```graphql
-query Analitica($from: DateTime!, $to: DateTime!, $storeId: ID) {
-  salesReport(from: $from, to: $to, storeId: $storeId) {
-    storeId storeName type itemId name quantity revenue orderCount
-  }
-  packageComponentDemand(from: $from, to: $to, storeId: $storeId) {
-    storeId storeName productId name quantityNeeded packagesSold inPackages
-  }
-}
-```
-
-Variables:
-
-```json
-{
-  "from": "2026-09-01T00:00:00.000Z",
-  "to": "2026-09-30T23:59:59.999Z"
-}
-```
-
-`storeId` es opcional: sin él, las sucursales del alcance de quien consulta. Los reportes pueden devolver arreglos vacíos si no existen pedidos en los estados y fechas correspondientes.
-
-## 13. Clientes: esquema y conexión
-
-**`schema/api.graphql`** es el esquema que ven los clientes (app Android y dashboard) a través del gateway, sin la maquinaria de federación (`@key`, `_entities`, `join__*`…). Los clientes generan sus tipos a partir de este archivo, sin levantar servidores ni bases de datos. Está generado: no se edita a mano.
-
-```bash
-npm run schema:build   # compone los schema.graphql de los subgrafos y escribe schema/api.graphql
-npm run schema:check   # falla si el archivo está desactualizado; no lo modifica
-```
-
-Los errores se traducen por `extensions.code` (catálogo completo en la sección 2, "Códigos de error y contrato de traducción"); el `message` es solo para logs.
-
-Todo cambio en un `schema.graphql` de un subgrafo debe ir acompañado, **en el mismo commit**, del `schema/api.graphql` regenerado.
-
-URLs del gateway para los clientes:
-
-| Cliente | URL |
-|---|---|
-| Dashboard (navegador) | `http://localhost:4000/` |
-| Emulador de Android | `http://10.0.2.2:4000/` (`10.0.2.2` es la dirección del equipo anfitrión vista desde el emulador) |
-
-El CORS del gateway está abierto por omisión; en un despliegue se restringe con `CORS_ORIGIN` (lista separada por comas, sección 15).
-
-Para configurar cada servicio se puede copiar su plantilla: `gateway/.env.example`, `services/mongoAPI/.env.example` y `services/auditAPI/.env.example` (a `.env` en la misma carpeta). Para los servicios alojados, `.env.example` de la raíz (a `.env` en la raíz; tiene prioridad sobre los de cada carpeta). Los secretos son marcadores de posición que deben sustituirse.
-
-## 14. Alcance y consideraciones de mantenimiento
-
-Esta versión contiene los elementos de Docker, dominio, Mongoose, GraphQL y agregación del núcleo documental, pero su presencia no equivale a una certificación de funcionamiento bajo carga o en producción.
-
-Aspectos relevantes al continuar el desarrollo:
-
-- La autenticación es JWT + sesión en Redis, con refresh tokens rotativos de un solo uso. No hay limitación de intentos de `login` ni de `refreshToken`, recuperación ni cambio de contraseña, ni una operación para desactivar usuarios. Los intentos fallidos sí quedan en la bitácora (`LOGIN_FAILED`).
-- Detrás de Render la IP que queda en la bitácora sale de `X-Forwarded-For`, y un cliente puede falsificar su primera entrada; no es una IP de confianza para investigaciones.
-- Los roles viven en Neo4j; MongoDB guarda un espejo. Si se edita el grafo a mano (sin `assignRole`), el cambio aplica en el siguiente login del usuario, no en sus sesiones abiertas.
-- Cada sucursal es un negocio con su propio catálogo y stock; todavía no hay un rol de dueño de sucursal (OWNER) ni una relación `OWNS`: el alcance del personal sale solo de `WORKS_AT`.
-- La bitácora es de "al menos una vez": si RabbitMQ no está disponible cuando mongoAPI publica, ese evento se pierde (no hay outbox). auditAPI no expone borrado ni edición de eventos.
-- Las contraseñas se guardan con `scrypt` y sal aleatoria (`scrypt$sal$hash`). Con el registro abierto (`createUser` sin sesión) cualquiera puede crear cuentas `CUSTOMER`.
-- Sin Redis nadie puede iniciar sesión ni usar un token existente (falla cerrado); el catálogo público sigue disponible.
-- El caché es de lectura. Las copias de producto pueden mostrar datos de hasta `CACHE_TTL_PRODUCT` segundos de antigüedad si MongoDB se modifica por fuera de la API; las compras siempre usan MongoDB. El caché y las sesiones asumen un solo proceso de mongoAPI.
-- El stock es de cada producto y, por lo tanto, de su sucursal. El descuento de stock al comprar es atómico por producto pero no es una transacción multidocumento junto con la orden.
-- Las listas guardadas (`shoppingLists`) pueden mezclar artículos de varias sucursales; si el cliente agrega sus artículos al carrito, el carrito rechaza los de otra sucursal (`CART_STORE_MISMATCH`).
-- La idempotencia no compara el contenido de solicitudes repetidas.
-- Las cantidades son enteras: no se puede pedir medio kilo de un producto vendido por `KG`.
-- La selección de campos GraphQL no evita por sí sola consultas repetidas al resolver relaciones.
-- Existen pruebas unitarias de las reglas de dominio (`domain/entities.js` y `domain/access.js`), que se ejecutan con `npm test` y no necesitan Docker ni bases de datos, y pruebas de integración contra el Compose (`npm run test:integration`, sección 10) que recorren el Gateway, los resolvers y las bases. Los ejemplos de este README son procedimientos de uso, no evidencia de pruebas ejecutadas.
-
-Para cambiar estas conductas debe modificarse la implementación y mantenerse sincronizada la documentación. Este README no altera modelos, operaciones, datos ni infraestructura.
-
-## 15. Deploy on Render with free hosted databases
-
-La API completa (Gateway, mongoAPI y auditAPI) corre como **un solo Web Service de Render**, contra bases de datos gratuitas alojadas fuera de Render. El comportamiento de desarrollo (`docker compose up -d` y `npm run dev`) no cambia: todo lo de esta sección se activa solo con variables de entorno.
-
-### Servicios externos
-
-| Función | Servicio gratuito | Variable | Formato de ejemplo |
-|---|---|---|---|
-| MongoDB | MongoDB Atlas M0 | `MONGODB_URI` | `mongodb+srv://USUARIO:CONTRASENA@cluster0.xxxxx.mongodb.net/pickaroodb?retryWrites=true&w=majority` |
-| Redis Stack (sesiones, carrito, caché; necesita los módulos JSON y Search para Redis OM) | Redis Cloud | `REDIS_URL` | `redis://default:CONTRASENA@host:puerto` o `rediss://...` si la base usa TLS |
-| Neo4j (roles y permisos) | Neo4j AuraDB Free | `NEO4J_URI`, `NEO4J_USERNAME` (o `NEO4J_USER`), `NEO4J_PASSWORD` | `neo4j+s://xxxxxxxx.databases.neo4j.io` |
-| RabbitMQ (eventos de auditoría) | CloudAMQP (plan Little Lemur) | `RABBITMQ_URL` | `amqps://USUARIO:CONTRASENA@host/vhost` |
-| ScyllaDB (bitácora), opcional | ScyllaDB Cloud | `SCYLLA_*` (o `SCYLLADB_*`) | ver la tabla de variables |
-
-En Atlas, **Network Access** debe permitir `0.0.0.0/0`: Render gratuito no tiene IP de salida fija. Crear un usuario de base de datos con permisos de lectura y escritura sobre `pickaroodb`.
-
-### Configuración del Web Service
-
-El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también se puede crear a mano:
-
-| Ajuste | Valor |
-|---|---|
-| Tipo | Web Service |
-| Runtime | Node (20.11 o superior) |
-| Root directory | la raíz del repositorio |
-| Build command | `npm install` |
-| Start command | `node scripts/start.js` (equivale a `npm start`) |
-| Health check path | `/health` (responde `{"status":"ok"}` sin autenticación) |
-| Instance type | Free |
-| Región | la más cercana a las bases de datos (idealmente la misma región de Atlas, Redis Cloud y AuraDB) |
-
-`node scripts/start.js` (el script `npm start` hace lo mismo; se usa `node` directo para que Render envíe SIGTERM al supervisor sin el intermediario de npm): levanta mongoAPI, auditAPI y el Gateway como procesos `node` (sin `--watch`) y, si uno muere, detiene los demás y sale con error para que Render reinicie el servicio. Los subgrafos escuchan en `localhost` (4001 y 4003) dentro del contenedor; solo el Gateway usa el puerto `PORT` que asigna Render. El health check es `/health` porque el servidor de Apollo no expone un endpoint de salud propio: un `GET` simple a `/` responde 400 (protección CSRF).
-
-### Variables de entorno
-
-| Variable | Valor | Notas |
-|---|---|---|
-| `NODE_ENV` | `production` | Quita el stacktrace de las respuestas de error y desactiva la introspección de Apollo. |
-| `JWT_SECRET` | cadena larga aleatoria | Un solo valor: lo comparten los tres procesos. El Blueprint lo genera. |
-| `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | Con `MONGODB_USER` y `MONGODB_PASSWORD` el URI puede ir sin credenciales (`mongodb+srv://cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority`): se pasan aparte, sin codificarlas, y se quitan las que traiga el URI. `MONGODB_DATABASE` elige la base (si no, la del path del URI). La autenticación va contra `admin` salvo `authSource` en el URI o `MONGODB_AUTH_SOURCE`. |
-| `REDIS_URL` | URL de Redis Cloud | `rediss://` si usa TLS. Sin `REDIS_URL` se arma con `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS` y `REDIS_PASSWORD`. La app necesita Redis por TCP: las variables REST de Upstash (`UPSTASH_REDIS_REST_*`) no se usan. |
-| `NEO4J_URI`, `NEO4J_USERNAME` (o `NEO4J_USER`), `NEO4J_PASSWORD` | datos de AuraDB | `NEO4J_DATABASE`: sin definir, la base por omisión del servidor. |
-| `RABBITMQ_URL` | URL `amqps://...` de CloudAMQP | Sin `RABBITMQ_URL` se arma con `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` y `RABBITMQ_TLS`. Solo con `AUDIT_ENABLED=true`. Si la auditoría está desactivada, déjala sin definir: nadie consumiría la cola y se llenaría (los eventos se omiten con un aviso al arrancar). |
-| `AUDIT_ENABLED` | `true` o `false` | `true` en el Blueprint; `false` quita el subgrafo `auditoria` del Gateway y `npm start` no arranca auditAPI; no hace falta ScyllaDB. Las consultas de la bitácora (`auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary`) dejan de existir en la API en ejecución; `schema/api.graphql` no cambia porque se genera sin conexión y sigue listando las operaciones de auditoría, así que **los clientes (app y dashboard) deben ocultar la pantalla de auditoría cuando `AUDIT_ENABLED=false`**. |
-| `SCYLLA_HOST` (o `SCYLLADB_CONTACT_POINTS`), `SCYLLA_PORT` (o `SCYLLADB_PORT`) | hosts separados por comas y puerto | Con `AUDIT_ENABLED=true`. |
-| `SCYLLA_USERNAME`, `SCYLLA_PASSWORD` (o `SCYLLADB_*`) | credenciales del clúster | Activan `PlainTextAuthProvider`. |
-| `SCYLLADB_DATACENTER` (o `SCYLLA_DATACENTER`) | centro de datos local, p. ej. `AWS_US_EAST_1` | Opcional: sin definir se detecta al conectar (`system.local`). |
-| `SCYLLA_TLS` (o `SCYLLADB_SSL`) | `true` | TLS verificando el certificado (el host va como SNI). `SCYLLADB_SSL_REJECT_UNAUTHORIZED=false` lo desactiva de forma explícita. |
-| `SCYLLADB_CREATE_KEYSPACE` | `false` | Omite `CREATE KEYSPACE` (el keyspace debe existir; las tablas sí se crean). Por omisión `true`. |
-| `SCYLLA_KEYSPACE` (o `SCYLLADB_KEYSPACE`), `SCYLLADB_REPLICATION_CLASS`, `SCYLLADB_REPLICATION_FACTOR` | `auditoria`; la estrategia y el factor, sin definir | Solo si el keyspace lo crea la API. Sin `SCYLLADB_REPLICATION_CLASS`: con TLS o credenciales (clúster alojado) `NetworkTopologyStrategy` en el centro de datos local con `min(3, nodos)` réplicas; en el Compose local `SimpleStrategy` con 1. `SCYLLADB_REPLICATION_FACTOR` fija el factor. |
-| `SEED` | `true` solo en el primer despliegue; después `false` | Carga los datos de demostración (la sección 11 explica las cuentas). Es idempotente, pero no hace falta repetirlo. |
-| `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
-| `GATEWAY_COMPOSE_RETRIES` | opcional | Intentos de composición inicial del Gateway, uno cada 2 s. Por omisión 15 y, con `NODE_ENV=production`, 90 (~3 min, el arranque en frío de las bases alojadas). |
-| `CORS_ORIGIN` | orígenes separados por comas | Sin definir, CORS queda abierto. Ejemplo: la URL del dashboard. Se ignora la barra final de cada origen. |
-| `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |
-
-El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; las plantillas `.env.example` de cada carpeta las documentan.
-
-### Limitaciones del plan gratuito
-
-- Render duerme el servicio tras unos 15 minutos sin tráfico y despertarlo tarda alrededor de un minuto (arranque en frío más la conexión a las bases). Antes de una demostración, abrir `/health` unos minutos antes.
-- El plan gratuito no tiene disco persistente. No es un problema: todo el estado está en las bases externas.
-- Los planes gratuitos de las bases tienen sus propios límites (por ejemplo, AuraDB Free se pausa tras unos días sin uso). Si Neo4j o Redis no responden, la API degrada igual que en desarrollo: sin Neo4j el login no otorga permisos; sin Redis no se puede iniciar sesión y las lecturas van directo a MongoDB.
-- mongoAPI se conecta a RabbitMQ una sola vez al arrancar; si CloudAMQP no estaba disponible en ese momento, los eventos se omiten hasta el siguiente reinicio.
-
-### Dashboard como Render Static Site
-
-El dashboard (repositorio `PickarooFrontend`) se despliega como **Static Site** de Render:
-
-| Ajuste | Valor |
-|---|---|
-| Build command | `npm run build` |
-| Publish directory | `dist` |
-| Variable de entorno | `VITE_GRAPHQL_URL=https://<servicio-api>.onrender.com/` (se fija al compilar) |
-| Redirects/Rewrites | `/*` → `/index.html` (acción Rewrite, para las rutas del lado del cliente) |
-
-Para que solo el dashboard pueda llamar a la API desde un navegador, definir `CORS_ORIGIN` en el servicio de la API con la URL del sitio estático. La app Android no usa CORS.
+Pruebas de toda la API por HTTP. Necesitan `docker compose up -d` (si el Compose no responde, se omiten y el comando termina bien). Levantan su propia copia de la API en los puertos 5000, 5001 y 5003, con su propia base (`pickaroodb_it`), así que pueden correr con `npm run dev` encendido sin tocar tus datos. **Nunca usan la nube:** no leen ningún `.env` y se cancelan si alguna conexión no apunta a `localhost`. Tardan alrededor de minuto y medio.
+
+## Usuarios de demostración
+
+El seed (`SEED=true`) crea estos usuarios. Las contraseñas son **solo de desarrollo**; en producción cada una sale de su variable `SEED_*_PASSWORD`.
+
+| Correo | Rol | Sucursal | Contraseña local | Variable en producción |
+|---|---|---|---|---|
+| `admin@carnyfrut.mx` | ADMIN | todas | `Admin1234` | `SEED_ADMIN_PASSWORD` |
+| `gerente@carnyfrut.mx` | MANAGER | CARNYFRUT Centro | `Manager1234` | `SEED_MANAGER_PASSWORD` |
+| `empleado@carnyfrut.mx` | STAFF | CARNYFRUT Centro | `Staff1234` | `SEED_STAFF_PASSWORD` |
+| `repartidor@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY_PASSWORD` |
+| `repartidor2@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY2_PASSWORD` |
+| `gerente@lahuerta.mx` | MANAGER | Frutería La Huerta | `Manager1234` | `SEED_HUERTA_MANAGER_PASSWORD` |
+| `empleado@lahuerta.mx` | STAFF | Frutería La Huerta | `Staff1234` | `SEED_HUERTA_STAFF_PASSWORD` |
+| `cliente@demo.mx` | CUSTOMER | — | `Cliente1234` | `SEED_CUSTOMER_PASSWORD` |
+
+## Para saber más
+
+- [CONTEXT.md](CONTEXT.md): el proceso completo y el código explicado (arquitectura, datos, reglas, errores, variables, pruebas, convenciones y trampas conocidas).
+- [docs/DEFENSA-EN-VIVO.md](docs/DEFENSA-EN-VIVO.md): guion paso a paso para demostrar en vivo el RBAC, la cola de RabbitMQ y la bitácora en ScyllaDB.
+- [docs/PLAN-neo4j-scylladb.md](docs/PLAN-neo4j-scylladb.md): el diseño de roles y bitácora, con los diagramas UML.
+- [schema/api.graphql](schema/api.graphql): el esquema GraphQL que usan los clientes (generado, no se edita a mano).
+- [docs/handover/HANDOVER.md](docs/handover/HANDOVER.md): estado del proyecto y cómo levantar los tres repositorios.

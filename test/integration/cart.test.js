@@ -1,4 +1,4 @@
-// Carrito en Redis y compra con cotización (README, secciones 2 y 6).
+// Carrito en Redis y compra con cotización (CONTEXT.md, 4.2 y 5.5).
 // Cada prueba usa su propio cliente y sus propios productos.
 
 import { test } from 'node:test';

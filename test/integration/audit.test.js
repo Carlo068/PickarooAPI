@@ -1,5 +1,5 @@
 // Bitácora: los eventos llegan a ScyllaDB por RabbitMQ (asíncrono) y se leen
-// con audit:view (README, sección 9). El auditAPI del dev y el de pruebas
+// con audit:view (CONTEXT.md, 4.4, 4.5 y 5.10). El auditAPI del dev y el de pruebas
 // consumen la misma cola y escriben en la misma ScyllaDB, así que las
 // pruebas no dependen de cuál de los dos guardó el evento.
 

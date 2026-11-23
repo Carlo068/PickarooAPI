@@ -1,4 +1,4 @@
-// Reparto (PIC-76, README sección 6 "Reparto"): entregas disponibles, aceptar
+// Reparto (PIC-76, CONTEXT.md 5.7 "Reparto: asignación del repartidor"): entregas disponibles, aceptar
 // (atómico, una entrega activa por repartidor), liberar, la ruta solo del
 // repartidor asignado, sus vistas (myDeliveries, currentDelivery) y lo que ve el
 // rol DELIVERY en `orders`.

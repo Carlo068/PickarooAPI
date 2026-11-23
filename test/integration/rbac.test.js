@@ -1,7 +1,7 @@
 // RBAC en Neo4j (PIC-116): forma del grafo (restricciones, MenuNode, CAN_ACCESS),
 // canAccessRoute y myMenu por rol a través del gateway, rbacService directo contra
 // Neo4j, y que scripts/init-rbac.cql deja exactamente el catálogo de bootstrapRbac
-// (README, "Modelo RBAC en Neo4j").
+// (CONTEXT.md, 4.3 "Neo4j (RBAC)").
 //
 // El catálogo RBAC de Neo4j es compartido con el dev: aplicar el script o
 // bootstrapRbac lo vuelve a escribir igual, no cambia nada.

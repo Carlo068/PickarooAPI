@@ -37,7 +37,7 @@ npm run dev                          # gateway :4000, mongoAPI :4001, auditAPI :
 - After changing a `schema.graphql` run `npm run schema:build` and commit `schema/api.graphql` in the same commit.
 - `npm run migrate` runs the data migrations on their own (they also run at startup).
 - Never run `docker compose down -v` (deletes the data volumes).
-- Demo users (development-only; passwords are in README section 11): `admin@carnyfrut.mx`, `gerente@carnyfrut.mx`, `empleado@carnyfrut.mx`, `repartidor@carnyfrut.mx`, `repartidor2@carnyfrut.mx` (all store "CARNYFRUT Centro"), `empleado@lahuerta.mx`, `gerente@lahuerta.mx` (store "Frutería La Huerta"), and `cliente@demo.mx`.
+- Demo users (development-only; passwords are in the README section "Usuarios de demostración"): `admin@carnyfrut.mx`, `gerente@carnyfrut.mx`, `empleado@carnyfrut.mx`, `repartidor@carnyfrut.mx`, `repartidor2@carnyfrut.mx` (all store "CARNYFRUT Centro"), `empleado@lahuerta.mx`, `gerente@lahuerta.mx` (store "Frutería La Huerta"), and `cliente@demo.mx`.
 - Other Docker projects on the same machine can hold the same ports (27017, 6379, 7687, 5672, 9042...). Stop them first.
 
 ### Dashboard
@@ -67,7 +67,7 @@ Boot the emulator yourself from Android Studio. From the emulator the host's bac
 - **Before merging a task:** run its tests yourself, get a read-only review of the diff (we used a reviewer agent and fixed what it found inside the same commit), and for UI do a browser or emulator pass against the real backend.
 - **Jira:** project PIC at carloruiz.atlassian.net. Move tasks to In Progress when you start and Done when merged; add a comment with the PR and the test counts.
 - **Languages:** no hard-coded user-facing text. Dashboard: `src/i18n/es.json` and `en.json` (a test fails on missing keys). Android: `values/strings.xml` (English) and `values-es/strings.xml`.
-- **Errors:** every error the API returns has a stable `extensions.code` from the catalog in `PickarooAPI/services/mongoAPI/src/domain/errors.js` (documented in the README). A guard test fails the build if code throws without a catalog code.
+- **Errors:** every error the API returns has a stable `extensions.code` from the catalog in `PickarooAPI/services/mongoAPI/src/domain/errors.js` (documented in CONTEXT.md, section 6.4). A guard test fails the build if code throws without a catalog code.
 - **API changes** are additive where possible; list any breaking schema change in the PR text, because both clients consume the file.
 
 ## 4. State of the work
@@ -96,7 +96,7 @@ Nothing is half-done: every task branch is merged, there are no open pull reques
 The backlog is in Jira (project PIC). Epics: A = PIC-71 (API), D = PIC-72 (dashboard), L = PIC-73 (Android languages), B = PIC-74 (Android biometric login), E9 = PIC-64 (Android on the real backend).
 
 1. **Start from the backlog below**: nothing is in flight.
-2. **Android on the real backend (E9: PIC-105 to PIC-110), recommended first.** The API now has everything the Android driver and customer flows need: refresh tokens, status history (`Order.statusHistory`), driver assignment and driver location (`reportDriverLocation`; the client rules for it are in the API README section on location: refresh the session on UNAUTHENTICATED, stop only on FORBIDDEN/NOT_FOUND/INVALID_ORDER_STATE, never replay old points). Plan: Apollo Kotlin from `schema/api.graphql`, a mapping layer (statuses PLACED/ACCEPTED/... map to PENDING/CONFIRMED/..., roles to permissions), email login. Details and the mapping table: `PLAN.md` section 2.
+2. **Android on the real backend (E9: PIC-105 to PIC-110), recommended first.** The API now has everything the Android driver and customer flows need: refresh tokens, status history (`Order.statusHistory`), driver assignment and driver location (`reportDriverLocation`; the client rules for it are in the API CONTEXT.md, section 5.8 "Reparto: ubicación del repartidor": refresh the session on UNAUTHENTICATED, stop only on FORBIDDEN/NOT_FOUND/INVALID_ORDER_STATE, never replay old points). Plan: Apollo Kotlin from `schema/api.graphql`, a mapping layer (statuses PLACED/ACCEPTED/... map to PENDING/CONFIRMED/..., roles to permissions), email login. Details and the mapping table: `PLAN.md` section 2.
 3. **Android formats and tests for the two languages (PIC-101)**, then **biometric sign-in (PIC-102 to PIC-104).** Store the refresh token encrypted by an Android Keystore key that needs a fingerprint; it can be built against the mock first. "Olvidar este dispositivo" calls `logout(refreshToken)`.
 4. **Owner role (PIC-82)** in the API (OWNER between MANAGER and ADMIN, `OWNS` relation, owners manage their own staff), then the dashboard screen PIC-98.
 5. **Dashboard screens:** catalog PIC-90, reports PIC-91, stores PIC-92, users and roles PIC-93, audit PIC-94, live deliveries map PIC-95 (needs PIC-77), end-to-end tests PIC-96, language sweep PIC-97.

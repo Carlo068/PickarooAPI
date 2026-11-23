@@ -1,5 +1,5 @@
 // Autenticación: login por rol (permisos y menú), credenciales inválidas,
-// `me`, logout y tokens vencidos o falsificados (README, sección 2).
+// `me`, logout y tokens vencidos o falsificados (CONTEXT.md, 2.2 y 5.1).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

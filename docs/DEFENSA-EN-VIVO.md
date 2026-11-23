@@ -85,7 +85,7 @@ Si el Gateway imprime `⏳ Subgrafos aún no disponibles (1/15)` es normal: aún
 
 ### A.5 Usuarios de demostración
 
-Contraseñas de desarrollo (README, sección 11).
+Contraseñas de desarrollo (README, «Usuarios de demostración»; detalle del seed en CONTEXT.md, sección 9).
 
 | Rol | Correo | Contraseña | Para qué |
 |---|---|---|---|

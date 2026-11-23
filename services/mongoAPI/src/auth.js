@@ -322,7 +322,7 @@ export const createAuthResolvers = redisClient => {
   // bitácora. El cambio ya está hecho en Neo4j y Mongo, así que se registra
   // primero; si Redis falla al revocar, la operación responde SERVICE_UNAVAILABLE
   // (SESSIONS) y las sesiones abiertas conservan los permisos anteriores hasta
-  // vencer (README, "Cambios de acceso inmediatos").
+  // vencer (CONTEXT.md, 5.2, "Cambios de acceso inmediatos").
   async function afterAccessChange(user, ctx, event) {
     emitEvent({ ...event, targetType: 'User', targetId: user._id }, ctx);
     const revoked = await revokeUserSessions(redisClient, user._id);

@@ -1,6 +1,6 @@
 // Órdenes: idempotencia, ciclo de estados por modalidad, transiciones
 // inválidas, cancelación con reposición de stock, visibilidad del cliente e
-// INSUFFICIENT_STOCK (README, secciones 2 y 6).
+// INSUFFICIENT_STOCK (CONTEXT.md, 5.5 y 5.6).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

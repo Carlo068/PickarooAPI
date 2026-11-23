@@ -1,6 +1,6 @@
 # Blueprint de Render: un solo Web Service con mongoAPI, auditAPI y el gateway en el mismo contenedor
 # (node scripts/start.js, igual que npm start). Las bases de datos son externas (planes gratuitos); ver el README,
-# sección "Deploy on Render with free hosted databases". Los valores con `sync: false` se piden en el
+# sección "Publicar en Render", y CONTEXT.md, sección 11 "Despliegue en Render". Los valores con `sync: false` se piden en el
 # panel de Render al crear el Blueprint: no se escriben aquí.
 services:
   - type: web

@@ -1,5 +1,5 @@
 // Permisos: una operación denegada y una permitida por cada familia de
-// permisos, y el alcance por sucursal del personal (README, sección 2).
+// permisos, y el alcance por sucursal del personal (CONTEXT.md, 5.2 y 6.3).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-// Refresh tokens (README, sección 2, "Autenticación"): rotación, ventana de
+// Refresh tokens (CONTEXT.md, 5.1 "Sesión: login, refresh y logout"): rotación, ventana de
 // gracia, reutilización, canjes simultáneos, vencimiento, cierre de sesión por
 // dispositivo y en todos, y revocación por cambios de acceso. La pila de pruebas
 // usa un REFRESH_TTL_SECONDS y un REFRESH_REUSE_GRACE_SECONDS cortos (stack.js)

@@ -1,4 +1,4 @@
-// Ubicación del repartidor (PIC-77, README sección 6 "Reparto: ubicación del
+// Ubicación del repartidor (PIC-77, CONTEXT.md 5.8 "Reparto: ubicación del
 // repartidor"): reportDriverLocation (solo el repartidor asignado, DELIVERY en
 // IN_DELIVERY), la última posición en Redis (driver:loc:<orderId>, TTL, límite de 1
 // por segundo, escritura atómica, un solo reloj: el de Redis), driverLocation /

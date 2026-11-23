@@ -1,5 +1,5 @@
 // Marketplace: visibilidad de los artículos de una sucursal inactiva, activeOnly
-// y carrito (README, sección 2 "Sucursales inactivas y activeOnly").
+// y carrito (CONTEXT.md, 5.4 "Sucursales inactivas y activeOnly").
 // Por id, un producto o paquete de una sucursal inactiva es null salvo para quien
 // administra sus artículos (o scope:all_stores); dentro de una orden ya hecha se
 // conserva. activeOnly: false solo cuenta para quien administra esa sucursal.

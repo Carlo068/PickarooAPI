@@ -1,4 +1,4 @@
-// Migración del marketplace (README, sección 3): productos y paquetes sin
+// Migración del marketplace (CONTEXT.md, 4.1 "Migraciones de datos"): productos y paquetes sin
 // storeId pasan a la sucursal más antigua. Se insertan documentos sin
 // sucursal directo en pickaroodb_it y se corre `services/mongoAPI/src/migrate.js`
 // (lo que ejecuta `npm run migrate`) dos veces: la segunda no cambia nada.

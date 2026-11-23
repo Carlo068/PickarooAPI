@@ -1,4 +1,4 @@
-// Historial de estados de una orden (PIC-78, README sección 6): una entrada por
+// Historial de estados de una orden (PIC-78, CONTEXT.md 5.6): una entrada por
 // transición, escrita en la misma operación atómica que el cambio de estado;
 // `by` solo lo ven quienes no son el cliente de la orden.
 

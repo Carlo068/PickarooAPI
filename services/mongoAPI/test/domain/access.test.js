@@ -1,5 +1,5 @@
-// Pruebas de la política de acceso (src/domain/access.js). El oráculo es la
-// sección 2 del README ("Autorización" y "Reglas de órdenes").
+// Pruebas de la política de acceso (src/domain/access.js). El oráculo es
+// CONTEXT.md (4.3 "Neo4j (RBAC)", 5.2 "Autorización y alcance por sucursal" y 5.6 "Reglas de órdenes").
 // access.js no expone funciones de permisos efectivos ni de menú (en
 // ejecución las resuelve Neo4j con [:INHERITS*0..]); aquí se reproduce esa
 // resolución sobre los catálogos para verificar herencia y visibilidad.
@@ -55,12 +55,12 @@ describe('catálogos', () => {
       for (const parent of r.inherits) assert.ok(ROLES.includes(parent), `${r.name}: hereda de ${parent}`);
     }
   });
-  test('herencia directa según el README', () => {
+  test('herencia directa según CONTEXT.md', () => {
     assert.deepEqual(Object.fromEntries(ROLE_CATALOG.map(r => [r.name, r.inherits])), {
       CUSTOMER: [], STAFF: ['CUSTOMER'], DELIVERY: ['CUSTOMER'], MANAGER: ['STAFF'], ADMIN: ['MANAGER'],
     });
   });
-  test('permisos propios según el README', () => {
+  test('permisos propios según CONTEXT.md', () => {
     assert.deepEqual(Object.fromEntries(ROLE_CATALOG.map(r => [r.name, [...r.permissions].sort()])), {
       CUSTOMER: [],
       STAFF: [P.ORDERS_PREPARE, P.STOCK_MANAGE].sort(),
@@ -277,11 +277,11 @@ describe('requiredOrderPermission', () => {
   });
 });
 
-describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
+describe('canChangeOrderStatus (CONTEXT.md: Reglas de órdenes)', () => {
   const STORE = 'S1';
   const orderOf = (mode, over = {}) => ({ id: 'O1', userId: 'cliente', storeId: STORE, mode, ...over });
 
-  // Quién puede, según la tabla del README, para cada destino y modo.
+  // Quién puede, según la tabla de CONTEXT.md, para cada destino y modo.
   // prepare: STAFF, MANAGER, ADMIN. deliver: DELIVERY, ADMIN.
   const PREPARE_ROLES = ['STAFF', 'MANAGER', 'ADMIN'];
   const DELIVER_ROLES = ['DELIVERY', 'ADMIN'];
@@ -356,9 +356,9 @@ describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
     assert.equal(canChangeOrderStatus(accessOf('STAFF'), orderOf('PICKUP'), 'DELIVERED'), true);
   });
   test('IN_DELIVERY para una orden PICKUP: la política de acceso no lo bloquea, lo hace assertTransition', {
-    // El README dice "una orden PICKUP nunca sale a reparto" en la tabla de reglas de acceso,
+    // CONTEXT.md dice "una orden PICKUP nunca sale a reparto" en la tabla de reglas de órdenes,
     // pero canChangeOrderStatus solo mira el permiso; la prohibición vive en entities.assertTransition.
-    todo: 'README (Reglas de órdenes) atribuye a canChangeOrderStatus que PICKUP nunca sale a reparto; el código solo la aplica en assertTransition.',
+    todo: 'La tabla de reglas de órdenes (CONTEXT.md) dice que PICKUP nunca sale a reparto; el código solo lo aplica en assertTransition, no en canChangeOrderStatus.',
   }, () => {
     assert.equal(canChangeOrderStatus(accessOf('DELIVERY'), orderOf('PICKUP'), 'IN_DELIVERY'), false);
   });

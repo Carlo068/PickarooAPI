@@ -1,5 +1,5 @@
-// Pruebas del dominio puro (src/domain/entities.js). El oráculo es el README
-// (secciones 2, 4, 5 y 6). No requieren bases de datos ni servicios.
+// Pruebas del dominio puro (src/domain/entities.js). El oráculo es CONTEXT.md
+// (secciones 1, 5.4, 5.5 y 5.6). No requieren bases de datos ni servicios.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -28,7 +28,7 @@ const throwsDomain = (fn, code) => assert.throws(fn, e => {
 const AT = new Date('2026-06-15T12:00:00Z');
 
 describe('constantes', () => {
-  test('catálogos del README', () => {
+  test('catálogos de CONTEXT.md', () => {
     assert.deepEqual(ORDER_MODES, ['PICKUP', 'DELIVERY']);
     assert.deepEqual(ORDER_STATUSES, ['PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'IN_DELIVERY', 'DELIVERED', 'CANCELLED']);
     assert.deepEqual(UNITS, ['UNIDAD', 'KG', 'LITRO']);
@@ -78,7 +78,7 @@ describe('DomainError', () => {
   });
 });
 
-describe('descuentos (README sección 5)', () => {
+describe('descuentos (CONTEXT.md 5.4)', () => {
   const d = (percent, startsAt = null, endsAt = null) => ({ percent, startsAt, endsAt });
 
   test('sin descuento o nulo no está vigente', () => {
@@ -101,7 +101,7 @@ describe('descuentos (README sección 5)', () => {
   test('dentro de la ventana', () => {
     assert.equal(isDiscountActive(d(10, '2026-06-01T00:00:00Z', '2026-06-30T00:00:00Z'), AT), true);
   });
-  test('los extremos de la ventana son inclusivos (el README no lo precisa; se prueba el comportamiento actual)', () => {
+  test('los extremos de la ventana son inclusivos (comportamiento actual, documentado en CONTEXT.md 5.4)', () => {
     const w = d(10, '2026-06-15T12:00:00Z', '2026-06-15T12:00:00Z');
     assert.equal(isDiscountActive(w, new Date('2026-06-15T12:00:00Z')), true);
     assert.equal(isDiscountActive(w, new Date('2026-06-15T11:59:59.999Z')), false);
@@ -251,7 +251,7 @@ describe('Product', () => {
   });
 });
 
-describe('Package: disponibilidad y ahorro (README sección 4)', () => {
+describe('Package: disponibilidad y ahorro (CONTEXT.md 5.4)', () => {
   const A = prod('A', { price: 100, stock: 50 });
   const B = prod('B', { price: 40, stock: 7 });
 
@@ -316,7 +316,7 @@ describe('Package: disponibilidad y ahorro (README sección 4)', () => {
   });
 });
 
-describe('deliveryFee (README: Política de entrega)', () => {
+describe('deliveryFee (CONTEXT.md: Política de entrega)', () => {
   const s = store();
   test('PICKUP siempre cuesta 0, incluso bajo el umbral y sin sucursal', () => {
     assert.equal(deliveryFee({ mode: 'PICKUP', subtotal: 10, store: s }), 0);
@@ -371,7 +371,7 @@ describe('stockDemand (inventario consolidado)', () => {
     const items = [{ packageId: 'K', quantity: 3, contents: [{ productId: 'A', quantity: 2 }, { productId: 'B', quantity: 1 }] }];
     assert.deepEqual(stockDemand(items), [{ productId: 'A', quantity: 6 }, { productId: 'B', quantity: 3 }]);
   });
-  test('el mismo producto suelto y dentro de un paquete suma contra un único inventario (51 kg del README)', () => {
+  test('el mismo producto suelto y dentro de un paquete suma contra un único inventario (51 kg de CONTEXT.md)', () => {
     const items = [
       { packageId: 'K', quantity: 1, contents: [{ productId: 'A', quantity: 2 }] },
       { productId: 'A', quantity: 49 },
@@ -396,7 +396,7 @@ describe('stockDemand (inventario consolidado)', () => {
   });
 });
 
-describe('priceOrder (README sección 6)', () => {
+describe('priceOrder (CONTEXT.md 5.5)', () => {
   const base = { mode: 'DELIVERY', store: store(), deliveryAddress: { street: 'x' }, at: AT };
   const A = prod('A', { price: 100, stock: 100 });
   const B = prod('B', { price: 50, stock: 100 });
@@ -504,7 +504,7 @@ describe('priceOrder (README sección 6)', () => {
     priceOrder({ ...base, mode: 'PICKUP', lines: [{ product: p, quantity: 5 }] });
     throwsDomain(() => priceOrder({ ...base, mode: 'PICKUP', lines: [{ product: p, quantity: 6 }] }));
   });
-  test('stock consolidado: producto suelto + dentro de un paquete (51 kg del README)', () => {
+  test('stock consolidado: producto suelto + dentro de un paquete (51 kg de CONTEXT.md)', () => {
     const arr = prod('ARR', { price: 100, stock: 50, unit: 'KG' });
     const k = pkgOf([{ product: arr, quantity: 2 }, { product: B, quantity: 1 }]);
     // Cada línea por separado cabría (2 y 49 <= 50), pero juntas exigen 51.
@@ -578,7 +578,7 @@ describe('importes derivados de las partidas', () => {
   });
 });
 
-describe('cartLineStatus / reconcileCart (README: Carrito)', () => {
+describe('cartLineStatus / reconcileCart (CONTEXT.md: Carrito)', () => {
   const A = prod('A', { stock: 10 });
   const B = prod('B', { stock: 10 });
   const pk = (over = {}, comps = [{ product: A, quantity: 2 }, { product: B, quantity: 1 }]) => pkgOf(comps, over);
@@ -638,7 +638,7 @@ describe('cartLineStatus / reconcileCart (README: Carrito)', () => {
   });
 });
 
-describe('assertQuoteStillValid (README: Carrito y cotizaciones)', () => {
+describe('assertQuoteStillValid (CONTEXT.md: Carrito, cotización y orden)', () => {
   const lines = [{ product: prod('A', { price: 100, stock: 50 }), quantity: 2 }, { product: prod('B', { price: 40, stock: 50 }), quantity: 1 }];
   const quoteOf = (over = {}) => {
     const r = priceOrder({ mode: 'DELIVERY', store: store(), lines, at: AT });
@@ -706,8 +706,8 @@ describe('assertQuoteStillValid (README: Carrito y cotizaciones)', () => {
   }, () => {});
 });
 
-describe('transiciones de estado (README: Estados permitidos)', () => {
-  // Tabla del README, copiada literalmente como oráculo.
+describe('transiciones de estado (CONTEXT.md: Estados de la orden)', () => {
+  // Tabla de CONTEXT.md (5.6), copiada literalmente como oráculo.
   const TABLE = {
     PENDING: ['CONFIRMED', 'CANCELLED'],
     CONFIRMED: ['PREPARING', 'CANCELLED'],

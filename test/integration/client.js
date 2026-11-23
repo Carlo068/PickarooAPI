@@ -10,7 +10,7 @@ if (!GATEWAY) throw new Error('Run these tests with `npm run test:integration` (
 
 export const JWT_SECRET = process.env.IT_JWT_SECRET;
 
-// Usuarios del seed (README, sección 11).
+// Usuarios del seed (README, «Usuarios de demostración»; CONTEXT.md, sección 9).
 export const SEED_USERS = {
   ADMIN: { email: 'admin@carnyfrut.mx', password: 'Admin1234' },
   MANAGER: { email: 'gerente@carnyfrut.mx', password: 'Manager1234' },

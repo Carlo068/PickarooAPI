@@ -1,5 +1,5 @@
 // Marketplace: cada sucursal es un negocio con su propio catálogo y stock
-// (README, secciones 2, 4, 6 y 8). Listados por sucursal, un carrito / una
+// (CONTEXT.md, 5.2, 5.4, 5.5 y 5.9). Listados por sucursal, un carrito / una
 // cotización / una orden por sucursal, envío de la sucursal de los artículos,
 // permisos de catálogo e inventario por sucursal y reportes por sucursal.
 

@@ -1,5 +1,5 @@
 // Catálogo: precio efectivo con descuentos y stock derivado de los paquetes
-// (README, secciones 4 y 5).
+// (CONTEXT.md, 5.4).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
