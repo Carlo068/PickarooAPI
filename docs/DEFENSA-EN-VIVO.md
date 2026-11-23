@@ -21,6 +21,7 @@ Orden recomendado: 1, 2, 3, 4, 5, 6. El 4 deja eventos nuevos en ScyllaDB y el 5
 
 - [ ] Docker Desktop abierto y en verde (ballena sin animación).
 - [ ] Desde la raíz del repositorio (`PickarooAPI`): `docker compose up -d`.
+- [ ] Sin `.env` en la raíz del repositorio (el de los servicios alojados, para Render): si existe tiene prioridad y la API iría a la nube, no al Docker local. Renombrarlo (p. ej. `.env.render`) antes de levantar las terminales; la primera línea de cada una debe decir `variables de services/...` sin `.env,` delante.
 - [ ] Esperar alrededor de 1 minuto a ScyllaDB. Comprobar: `docker exec pickaroo-scylladb cqlsh -e "DESCRIBE KEYSPACES;"` responde sin error.
 - [ ] Los 5 contenedores arriba: `docker ps --format "{{.Names}} {{.Status}}"` (mongodb, redis, neo4j, rabbitmq, scylladb).
 - [ ] Tres terminales (A.2) con los servicios levantados y los logs de A.4.
@@ -57,14 +58,16 @@ Neo4j Browser: en "Connect to instance" valen el protocolo por omisión (`neo4j:
 Terminal 1 (worker):
 
 ```
+🔧 auditAPI: variables de services/auditAPI/.env, services/mongoAPI/.env.
 📊 Subgrafo de Auditoría (ScyllaDB + consumidor RabbitMQ) listo en: http://localhost:4003/
-🗄️  ScyllaDB conectado. Keyspace "auditoria" y tablas de auditoría listos.
+🗄️  ScyllaDB conectado (centro de datos "datacenter1"). Keyspace "auditoria" y tablas de auditoría listos.
 📥 Consumiendo la cola "eventos-seguridad" hacia ScyllaDB (prefetch 50).
 ```
 
 Terminal 2 (mongoAPI):
 
 ```
+🔧 mongoAPI: variables de services/mongoAPI/.env.
 🌿 Catálogo RBAC listo en Neo4j: 5 roles, 9 permisos, 12 rutas, 16 elementos de menú, 2 sucursal(es).
 ✅ RabbitMQ conectado. Cola "eventos-seguridad" lista.
 🛒 Subgrafo Pickaroo (catálogo + órdenes) listo en: http://localhost:4001/
@@ -74,6 +77,7 @@ Terminal 2 (mongoAPI):
 Terminal 3 (Gateway):
 
 ```
+🔧 gateway: variables de gateway/.env.
 🚀 API Gateway (Supergraph) unificada y lista en: http://localhost:4000/ (pickaroo, auditoria)
 ```
 
@@ -600,6 +604,8 @@ Nunca: `docker compose down -v`, borrar volúmenes, `Purge` o `Delete` de la col
 ## D. Solución de problemas
 
 **D.1 Docker no está corriendo** (`error during connect`, `The system cannot find the file specified`): abrir Docker Desktop, esperar a que esté en verde y repetir `docker compose up -d`.
+
+**D.1b `docker compose up -d` falla leyendo el `.env`** (`failed to read .env: line 1: key cannot contain a space` o parecido): Compose lee el `.env` de la raíz y solo admite líneas `VARIABLE=valor`, vacías o comentarios. Poner `#` delante de los títulos y separadores (`VARIABLES PARA RENDER`, `-----`, `HTTPS:`, `TCP:`), o renombrar ese `.env` (ver A.1), o levantar con un archivo vacío: `docker compose --env-file vacio.env up -d` (crear antes `vacio.env` sin contenido).
 
 **D.2 Puerto ocupado** (`EADDRINUSE`, `port is already allocated`): ver quién lo usa y cerrarlo.
 

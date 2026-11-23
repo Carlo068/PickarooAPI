@@ -7,10 +7,10 @@
 // ============================================================
 
 import neo4j from 'neo4j-driver';
+import { neo4jConfig } from '../config.js';
 
-const uri = process.env.NEO4J_URI || 'bolt://localhost:7687';
-const user = process.env.NEO4J_USER || 'neo4j';
-const password = process.env.NEO4J_PASSWORD || 'pickaroo123'; // el de docker-compose.yml
+// NEO4J_URI, NEO4J_USERNAME (o NEO4J_USER), NEO4J_PASSWORD y NEO4J_DATABASE (ver config.js).
+const { uri, user, password, database } = neo4jConfig();
 
 export const neo4jDriver = neo4j.driver(uri, neo4j.auth.basic(user, password), {
   maxConnectionPoolSize: 50,
@@ -35,7 +35,7 @@ function scheduleRetry() {
 export async function initNeo4j(onReady) {
   if (onReady) onReadyHook = onReady;
   try {
-    await withTimeout(neo4jDriver.verifyConnectivity());
+    await withTimeout(neo4jDriver.verifyConnectivity({ database }));
     ready = true;
     console.log('🌿 Neo4j (roles y permisos) conectado.');
     await onReadyHook?.();
@@ -62,7 +62,7 @@ function withTimeout(promise) {
 // y vuelve a intentarlo en segundo plano.
 async function run(query, params, routing) {
   try {
-    const { records } = await withTimeout(neo4jDriver.executeQuery(query, params, { routing, database: process.env.NEO4J_DATABASE || 'neo4j' }));
+    const { records } = await withTimeout(neo4jDriver.executeQuery(query, params, { routing, database }));
     return records.map(r => r.toObject());
   } catch (err) {
     if (err.code === 'ServiceUnavailable' || err.code === 'SessionExpired') {

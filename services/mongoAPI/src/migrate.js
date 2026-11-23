@@ -1,14 +1,15 @@
 // npm run migrate — aplica las migraciones de datos sin arrancar la API.
-// Usa el MONGODB_URI del .env de mongoAPI (o del entorno). Son las mismas
-// que corren al arrancar mongoAPI e idempotentes: repetirla no cambia nada.
-import 'dotenv/config';
+// Usa la misma conexión que mongoAPI (entorno, .env de la raíz o de mongoAPI; ver config.js). Son las
+// mismas migraciones que corren al arrancar mongoAPI e idempotentes: repetirla no cambia nada.
+import './load-env.js'; // primero: las variables deben estar antes de importar el resto
 import mongoose from 'mongoose';
+import { mongoConfig } from './config.js';
 import { runMigrations } from './infrastructure/migrations.js';
 
-const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/pickaroodb';
+const mongo = mongoConfig();
 
 try {
-  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10_000, autoIndex: false }); // los índices los alinea el arranque (syncIndexes)
+  await mongoose.connect(mongo.uri, { ...mongo.options, serverSelectionTimeoutMS: 10_000, autoIndex: false }); // los índices los alinea el arranque (syncIndexes)
   console.log(`✅ MongoDB (${mongoose.connection.name}) conectado.`);
   await runMigrations();
 } catch (err) {

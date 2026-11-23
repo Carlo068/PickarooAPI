@@ -9,13 +9,15 @@
 import jwt from 'jsonwebtoken';
 import { GraphQLError } from 'graphql';
 import { createClient } from 'redis';
+import { redisUrl, redisSocketOptions } from './config.js';
 
 export const AUDIT_VIEW = 'audit:view';
 
+const url = redisUrl(); // REDIS_URL o REDIS_HOST/PORT/TLS/PASSWORD (ver config.js)
 export const redisClient = createClient({
-  url: process.env.REDIS_URL || 'redis://default:pickaroo123@localhost:6379',
+  url,
   disableOfflineQueue: true,
-  socket: { reconnectStrategy: retries => Math.min(retries * 500, 5000) },
+  socket: { ...redisSocketOptions(url), reconnectStrategy: retries => Math.min(retries * 500, 5000) },
 });
 let outageLogged = false;
 redisClient.on('error', err => {

@@ -26,6 +26,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isolatedEnv } from './child-env.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // Las dependencias son las de mongoAPI (mongoose, neo4j-driver, redis).
@@ -226,14 +227,11 @@ export async function cleanup(config) {
 }
 
 // ---------- Procesos hijos ----------
-// dotenv no pisa variables ya definidas; DOTENV_CONFIG_PATH apunta a un archivo
-// inexistente para que mongoAPI y el gateway no lean los .env del dev.
+// Sin ningún .env (ni el de la raíz con los servicios alojados ni los del dev) y sin variables de
+// conexión heredadas del shell: solo las de abajo, y isolatedEnv lanza si alguna no es localhost.
 function childEnv(config, extra) {
-  const base = { ...env };
-  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLADB_|JWT_|PORT_|IT_)/.test(k)) delete base[k];
-  return {
-    ...base,
-    DOTENV_CONFIG_PATH: path.join(os.tmpdir(), 'pickaroo-it-no-dotenv'),
+  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^IT_/i.test(k)));
+  return isolatedEnv(base, {
     PORT_GATEWAY: String(config.ports.gateway),
     PORT_CAMPAMENTOS: String(config.ports.mongo),
     PORT_AUDITORIA: String(config.ports.audit),
@@ -247,7 +245,7 @@ function childEnv(config, extra) {
     RABBITMQ_URL: config.rabbitUrl,
     RABBITMQ_QUEUE: config.queue,
     ...extra,
-  };
+  });
 }
 
 export function startStack(config, log = console.log) {

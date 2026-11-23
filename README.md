@@ -623,7 +623,7 @@ Los pedidos se conservan en su propia colección para que el historial de un usu
 
 Antes del marketplace los productos y paquetes no tenían sucursal. La migración `backfillCatalogStores` (`infrastructure/migrations.js`; la decisión pura es `planCatalogStoreBackfill` en `domain/migrations.js`) asigna todo producto y paquete sin `storeId` a la **sucursal activa más antigua por `createdAt`** y registra cuántos cambió (`🧭 Migración storeId: productos N, paquetes M → "Sucursal"`).
 
-- Corre en cada arranque de mongoAPI, después de `syncIndexes()` y antes del seed, y también sola con `npm run migrate` (usa el `MONGODB_URI` del `.env` de mongoAPI; no arranca la API).
+- Corre en cada arranque de mongoAPI, después de `syncIndexes()` y antes del seed, y también sola con `npm run migrate` (usa la misma conexión que mongoAPI: entorno, `.env` de la raíz o de mongoAPI; no arranca la API).
 - Es idempotente: una segunda corrida cambia 0 documentos.
 - Si hay sucursales pero ninguna está activa, usa la más antigua y registra una advertencia: sus artículos quedan ocultos al público hasta reactivar esa sucursal.
 - Si hay artículos sin sucursal y no existe ninguna sucursal, registra una advertencia y los deja así: no se listan (`products` y `packages` solo muestran artículos de sucursales activas) y no se pueden comprar (`ITEM_WITHOUT_STORE`) hasta crear una sucursal y volver a correrla.
@@ -1056,7 +1056,7 @@ Opcionales: `CACHE_TTL_PRODUCT` (120), `CACHE_TTL_USER` (3600), `DRIVER_LOCATION
 
 ### Variables de auditAPI
 
-auditAPI lee **`services/auditAPI/.env`** y, para lo que no defina, **`services/mongoAPI/.env`**: así comparte `JWT_SECRET` y `REDIS_URL` sin copiarlos. En producción ambos servicios deben recibir el mismo `JWT_SECRET`.
+auditAPI lee el `.env` de la raíz (si existe), **`services/auditAPI/.env`** y, para lo que no defina, **`services/mongoAPI/.env`**: así comparte `JWT_SECRET` y `REDIS_URL` sin copiarlos. En producción ambos servicios deben recibir el mismo `JWT_SECRET`.
 
 ```dotenv
 PORT_AUDITORIA=4003
@@ -1082,7 +1082,7 @@ PORT_CAMPAMENTOS=4001
 PORT_AUDITORIA=4003
 ```
 
-`PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Debe coincidir en ambos archivos. Al ejecutar los scripts mediante workspaces, cada proceso carga su `.env` desde su propio directorio; un `.env` en la raíz no sustituye automáticamente estos archivos.
+`PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Debe coincidir en ambos archivos. Cada proceso carga primero el `.env` de la **raíz** del repositorio, si existe (servicios alojados; plantilla `.env.example` de la raíz), y después el `.env` de su carpeta, sin pisar lo ya definido: el de la raíz gana y los de cada servicio completan lo demás (`JWT_SECRET`, `SEED`, puertos...). Sin `.env` en la raíz, todo sale de estos archivos, como antes. Al arrancar, cada proceso registra qué `.env` leyó. `PICKAROO_SKIP_DOTENV=1` no lee ninguno y `DOTENV_CONFIG_PATH=<ruta>` lee solo ese.
 
 ### Levantar servicios
 
@@ -1435,7 +1435,7 @@ URLs del gateway para los clientes:
 
 El CORS del gateway está abierto por omisión; en un despliegue se restringe con `CORS_ORIGIN` (lista separada por comas, sección 15).
 
-Para configurar cada servicio se puede copiar su plantilla: `gateway/.env.example`, `services/mongoAPI/.env.example` y `services/auditAPI/.env.example` (a `.env` en la misma carpeta). Los secretos son marcadores de posición que deben sustituirse.
+Para configurar cada servicio se puede copiar su plantilla: `gateway/.env.example`, `services/mongoAPI/.env.example` y `services/auditAPI/.env.example` (a `.env` en la misma carpeta). Para los servicios alojados, `.env.example` de la raíz (a `.env` en la raíz; tiene prioridad sobre los de cada carpeta). Los secretos son marcadores de posición que deben sustituirse.
 
 ## 14. Alcance y consideraciones de mantenimiento
 
@@ -1470,9 +1470,9 @@ La API completa (Gateway, mongoAPI y auditAPI) corre como **un solo Web Service 
 |---|---|---|---|
 | MongoDB | MongoDB Atlas M0 | `MONGODB_URI` | `mongodb+srv://USUARIO:CONTRASENA@cluster0.xxxxx.mongodb.net/pickaroodb?retryWrites=true&w=majority` |
 | Redis Stack (sesiones, carrito, caché; necesita los módulos JSON y Search para Redis OM) | Redis Cloud | `REDIS_URL` | `redis://default:CONTRASENA@host:puerto` o `rediss://...` si la base usa TLS |
-| Neo4j (roles y permisos) | Neo4j AuraDB Free | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | `neo4j+s://xxxxxxxx.databases.neo4j.io` |
+| Neo4j (roles y permisos) | Neo4j AuraDB Free | `NEO4J_URI`, `NEO4J_USERNAME` (o `NEO4J_USER`), `NEO4J_PASSWORD` | `neo4j+s://xxxxxxxx.databases.neo4j.io` |
 | RabbitMQ (eventos de auditoría) | CloudAMQP (plan Little Lemur) | `RABBITMQ_URL` | `amqps://USUARIO:CONTRASENA@host/vhost` |
-| ScyllaDB (bitácora), opcional | ScyllaDB Cloud | `SCYLLADB_*` | ver la tabla de variables |
+| ScyllaDB (bitácora), opcional | ScyllaDB Cloud | `SCYLLA_*` (o `SCYLLADB_*`) | ver la tabla de variables |
 
 En Atlas, **Network Access** debe permitir `0.0.0.0/0`: Render gratuito no tiene IP de salida fija. Crear un usuario de base de datos con permisos de lectura y escritura sobre `pickaroodb`.
 
@@ -1499,17 +1499,17 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 |---|---|---|
 | `NODE_ENV` | `production` | Quita el stacktrace de las respuestas de error y desactiva la introspección de Apollo. |
 | `JWT_SECRET` | cadena larga aleatoria | Un solo valor: lo comparten los tres procesos. El Blueprint lo genera. |
-| `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | |
-| `REDIS_URL` | URL de Redis Cloud | `rediss://` si usa TLS. |
-| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | datos de AuraDB | `NEO4J_DATABASE` solo si no es `neo4j`. |
-| `RABBITMQ_URL` | URL `amqps://...` de CloudAMQP | Solo con `AUDIT_ENABLED=true`. Si la auditoría está desactivada, déjala sin definir: nadie consumiría la cola y se llenaría (los eventos se omiten con un aviso al arrancar). |
-| `AUDIT_ENABLED` | `true` o `false` | `false` (por omisión en el Blueprint) quita el subgrafo `auditoria` del Gateway y `npm start` no arranca auditAPI; no hace falta ScyllaDB. Las consultas de la bitácora (`auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary`) dejan de existir en la API en ejecución; `schema/api.graphql` no cambia porque se genera sin conexión y sigue listando las operaciones de auditoría, así que **los clientes (app y dashboard) deben ocultar la pantalla de auditoría cuando `AUDIT_ENABLED=false`**. |
-| `SCYLLADB_CONTACT_POINTS` | hosts separados por comas | Con `AUDIT_ENABLED=true`. |
-| `SCYLLADB_USERNAME`, `SCYLLADB_PASSWORD` | credenciales del clúster | Activan `PlainTextAuthProvider`. |
-| `SCYLLADB_DATACENTER` | centro de datos local, p. ej. `AWS_US_EAST_1` | Por omisión `datacenter1`. |
-| `SCYLLADB_SSL` | `true` | TLS verificando el certificado. `SCYLLADB_SSL_REJECT_UNAUTHORIZED=false` lo desactiva de forma explícita. |
+| `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | Con `MONGODB_USER` y `MONGODB_PASSWORD` el URI puede ir sin credenciales (`mongodb+srv://cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority`): se pasan aparte, sin codificarlas, y se quitan las que traiga el URI. `MONGODB_DATABASE` elige la base (si no, la del path del URI). La autenticación va contra `admin` salvo `authSource` en el URI o `MONGODB_AUTH_SOURCE`. |
+| `REDIS_URL` | URL de Redis Cloud | `rediss://` si usa TLS. Sin `REDIS_URL` se arma con `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS` y `REDIS_PASSWORD`. La app necesita Redis por TCP: las variables REST de Upstash (`UPSTASH_REDIS_REST_*`) no se usan. |
+| `NEO4J_URI`, `NEO4J_USERNAME` (o `NEO4J_USER`), `NEO4J_PASSWORD` | datos de AuraDB | `NEO4J_DATABASE`: sin definir, la base por omisión del servidor. |
+| `RABBITMQ_URL` | URL `amqps://...` de CloudAMQP | Sin `RABBITMQ_URL` se arma con `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` y `RABBITMQ_TLS`. Solo con `AUDIT_ENABLED=true`. Si la auditoría está desactivada, déjala sin definir: nadie consumiría la cola y se llenaría (los eventos se omiten con un aviso al arrancar). |
+| `AUDIT_ENABLED` | `true` o `false` | `true` en el Blueprint; `false` quita el subgrafo `auditoria` del Gateway y `npm start` no arranca auditAPI; no hace falta ScyllaDB. Las consultas de la bitácora (`auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary`) dejan de existir en la API en ejecución; `schema/api.graphql` no cambia porque se genera sin conexión y sigue listando las operaciones de auditoría, así que **los clientes (app y dashboard) deben ocultar la pantalla de auditoría cuando `AUDIT_ENABLED=false`**. |
+| `SCYLLA_HOST` (o `SCYLLADB_CONTACT_POINTS`), `SCYLLA_PORT` (o `SCYLLADB_PORT`) | hosts separados por comas y puerto | Con `AUDIT_ENABLED=true`. |
+| `SCYLLA_USERNAME`, `SCYLLA_PASSWORD` (o `SCYLLADB_*`) | credenciales del clúster | Activan `PlainTextAuthProvider`. |
+| `SCYLLADB_DATACENTER` (o `SCYLLA_DATACENTER`) | centro de datos local, p. ej. `AWS_US_EAST_1` | Opcional: sin definir se detecta al conectar (`system.local`). |
+| `SCYLLA_TLS` (o `SCYLLADB_SSL`) | `true` | TLS verificando el certificado (el host va como SNI). `SCYLLADB_SSL_REJECT_UNAUTHORIZED=false` lo desactiva de forma explícita. |
 | `SCYLLADB_CREATE_KEYSPACE` | `false` | Omite `CREATE KEYSPACE` (el keyspace debe existir; las tablas sí se crean). Por omisión `true`. |
-| `SCYLLADB_KEYSPACE`, `SCYLLADB_REPLICATION_CLASS`, `SCYLLADB_REPLICATION_FACTOR` | `auditoria`, `SimpleStrategy`, `1` | Solo si el keyspace lo crea la API. Con `NetworkTopologyStrategy` replica en `SCYLLADB_DATACENTER`. |
+| `SCYLLA_KEYSPACE` (o `SCYLLADB_KEYSPACE`), `SCYLLADB_REPLICATION_CLASS`, `SCYLLADB_REPLICATION_FACTOR` | `auditoria`; la estrategia y el factor, sin definir | Solo si el keyspace lo crea la API. Sin `SCYLLADB_REPLICATION_CLASS`: con TLS o credenciales (clúster alojado) `NetworkTopologyStrategy` en el centro de datos local con `min(3, nodos)` réplicas; en el Compose local `SimpleStrategy` con 1. `SCYLLADB_REPLICATION_FACTOR` fija el factor. |
 | `SEED` | `true` solo en el primer despliegue; después `false` | Carga los datos de demostración (la sección 11 explica las cuentas). Es idempotente, pero no hace falta repetirlo. |
 | `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
 | `GATEWAY_COMPOSE_RETRIES` | opcional | Intentos de composición inicial del Gateway, uno cada 2 s. Por omisión 15 y, con `NODE_ENV=production`, 90 (~3 min, el arranque en frío de las bases alojadas). |

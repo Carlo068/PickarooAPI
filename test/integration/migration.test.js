@@ -3,16 +3,16 @@
 // sucursal directo en pickaroodb_it y se corre `services/mongoAPI/src/migrate.js`
 // (lo que ejecuta `npm run migrate`) dos veces: la segunda no cambia nada.
 // Nunca toca la base del dev: el URI es el de pickaroodb_it (run.js) y el
-// proceso no lee ningún .env.
+// proceso no lee ningún .env (child-env.js).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ok, uid, newCustomer, newProduct, createOrder, tokenOf, UPDATE_STATUS } from './client.js';
+import { isolatedEnv } from './child-env.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MONGO_API = path.join(ROOT, 'services', 'mongoAPI');
@@ -25,7 +25,7 @@ function runMigrate() {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(MONGO_API, 'src', 'migrate.js')], {
       cwd: MONGO_API,
-      env: { ...process.env, MONGODB_URI: MONGO_URI, DOTENV_CONFIG_PATH: path.join(os.tmpdir(), 'pickaroo-it-no-dotenv') },
+      env: isolatedEnv(process.env, { MONGODB_URI: MONGO_URI }), // sin .env; lanza si el URI no es localhost
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });

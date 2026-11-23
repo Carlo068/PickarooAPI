@@ -8,7 +8,7 @@
 // ScyllaDB.
 // ============================================================
 
-import dotenv from 'dotenv';
+import './load-env.js'; // primero: .env de la raíz, el propio y el de mongoAPI (JWT_SECRET y Redis compartidos)
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -18,10 +18,6 @@ import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLError, parse } from 'graphql';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-// Configuración propia y, como respaldo, la de mongoAPI: JWT_SECRET y
-// REDIS_URL deben ser los mismos en los dos servicios.
-dotenv.config({ path: [path.join(__dirname, '..', '.env'), path.join(__dirname, '..', '..', 'mongoAPI', '.env')] });
 
 const { initScylla, isScyllaReady, eventsByDay, eventsByActor, eventsByTarget } = await import('./scylla.js');
 const { startConsumer } = await import('./worker-auditoria.js');

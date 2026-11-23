@@ -12,6 +12,7 @@
 // ============================================================
 
 import amqp from 'amqplib';
+import { rabbitUrl } from '../config.js';
 
 // Mismo valor por omisión en el consumidor (auditAPI/src/queue.js); RABBITMQ_QUEUE lo cambia en los dos.
 export const DEFAULT_QUEUE = 'eventos-seguridad';
@@ -39,7 +40,7 @@ export const RETRY_LOG_INTERVAL_MS = 60000;
 
 // Todo lo externo es inyectable para probarlo sin broker: `connect`, temporizadores, reloj y consola.
 export function createPublisher({
-  url = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672',
+  url = rabbitUrl(), // RABBITMQ_URL o RABBITMQ_HOST/PORT/... (ver config.js)
   queue = EVENTS_QUEUE,
   connect = amqp.connect,
   setTimer = unrefTimer,

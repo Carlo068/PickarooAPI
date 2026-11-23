@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './load-env.js'; // primero: las variables deben estar antes de importar el resto
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -40,6 +40,7 @@ import {
 import { DomainError, notFoundError } from './domain/errors.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
 import { formatApiError } from './infrastructure/format-error.js';
+import { mongoConfig } from './config.js';
 import { redisClient, initRedis } from './infrastructure/redis-om.js';
 import { getProduct, invalidateProducts, getUser, cacheUser, userView } from './infrastructure/entity-cache.js';
 import { hashPassword } from './infrastructure/passwords.js';
@@ -65,9 +66,10 @@ const typeDefs = parse(fs.readFileSync(path.join(__dirname, 'schema.graphql'), '
 // ------------------------------------------------------------
 // Infraestructura: MongoDB
 // ------------------------------------------------------------
-const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/pickaroodb';
-await mongoose.connect(mongoUri);
-console.log('✅ MongoDB (pickaroodb) conectado.');
+// MONGODB_URI y, si están, MONGODB_DATABASE / MONGODB_USER / MONGODB_PASSWORD (ver config.js).
+const mongo = mongoConfig();
+await mongoose.connect(mongo.uri, mongo.options);
+console.log(`✅ MongoDB (${mongoose.connection.name}) conectado.`);
 await Promise.all(models.map(m => m.syncIndexes().catch(err => console.warn(`Índices de ${m.modelName}:`, err.message))));
 // Una entrega activa por repartidor depende de este índice (models/order.js). Si no
 // se pudo crear (p. ej. datos que ya lo violan), la API sigue, pero hay que verlo:

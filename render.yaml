@@ -16,21 +16,45 @@ services:
         value: production
       - key: JWT_SECRET # un solo valor para los tres procesos
         generateValue: true
-      - key: MONGODB_URI
+      # Servicios alojados: los mismos nombres que el .env de la raíz (plantilla: .env.example). Los valores
+      # se escriben en el panel de Render; en Render no hay archivos .env.
+      - key: MONGODB_URI # mongodb+srv://<cluster>/?retryWrites=true&w=majority (credenciales aparte)
         sync: false
-      - key: REDIS_URL
+      - key: MONGODB_DATABASE
+        sync: false
+      - key: MONGODB_USER
+        sync: false
+      - key: MONGODB_PASSWORD # sin codificar: no va dentro del URI
         sync: false
       - key: NEO4J_URI
         sync: false
-      - key: NEO4J_USER
+      - key: NEO4J_USERNAME
         sync: false
       - key: NEO4J_PASSWORD
         sync: false
-      # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
-      # en el panel de Render, RABBITMQ_URL, SCYLLADB_CONTACT_POINTS, SCYLLADB_USERNAME, SCYLLADB_PASSWORD,
-      # SCYLLADB_DATACENTER, SCYLLADB_SSL=true y SCYLLADB_CREATE_KEYSPACE=false (ver README).
+      - key: NEO4J_DATABASE
+        sync: false
+      - key: SCYLLA_HOST # uno o varios nodos separados por comas; el centro de datos se detecta al conectar
+        sync: false
+      - key: SCYLLA_PORT
+        sync: false
+      - key: SCYLLA_USERNAME
+        sync: false
+      - key: SCYLLA_PASSWORD
+        sync: false
+      - key: SCYLLA_KEYSPACE
+        sync: false
+      - key: SCYLLA_TLS
+        sync: false
+      - key: RABBITMQ_URL # amqps://... de CloudAMQP (con el vhost en el path)
+        sync: false
+      - key: REDIS_URL # rediss://default:<token>@<host>:6379 (Redis por TCP; las variables REST de Upstash no se usan)
+        sync: false
+      # Auditoría activada (auditAPI + ScyllaDB). Si ScyllaDB no es alcanzable (p. ej. la IP de salida de Render
+      # no está en la lista de acceso del clúster), "false" la apaga: el gateway quita el subgrafo de auditoría
+      # y npm start no arranca auditAPI.
       - key: AUDIT_ENABLED
-        value: "false"
+        value: "true"
       # Datos de demostración (SEED=true): añadir SEED=true a mano solo en el primer despliegue y luego ponerlo en false.
       # Con NODE_ENV=production el seed exige TODAS estas contraseñas (si falta alguna, se omite y se registra el error).
       - key: SEED_ADMIN_PASSWORD

@@ -12,16 +12,17 @@
 
 import { createClient } from 'redis';
 import { Schema, Repository } from 'redis-om';
+import { redisUrl as configuredRedisUrl, redisSocketOptions } from '../config.js';
 
-// Por defecto, el Redis Stack de docker-compose.yml.
-const redisUrl = process.env.REDIS_URL || 'redis://default:pickaroo123@localhost:6379';
+// REDIS_URL o REDIS_HOST/PORT/TLS/PASSWORD (ver config.js); por defecto, el Redis Stack de docker-compose.yml.
+const redisUrl = configuredRedisUrl();
 
 // disableOfflineQueue: sin conexión los comandos fallan al instante en lugar de
 // quedarse esperando; el cliente reintenta conectarse en segundo plano.
 export const redisClient = createClient({
   url: redisUrl,
   disableOfflineQueue: true,
-  socket: { reconnectStrategy: retries => Math.min(retries * 500, 5000) },
+  socket: { ...redisSocketOptions(redisUrl), reconnectStrategy: retries => Math.min(retries * 500, 5000) },
 });
 
 let outageLogged = false;

@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './load-env.js'; // primero: las variables deben estar antes de importar el resto
 import http from 'node:http';
 import cors from 'cors';
 import express from 'express';

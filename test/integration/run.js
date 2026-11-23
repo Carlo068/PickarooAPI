@@ -16,6 +16,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadConfig, redactor, unreachableService, busyPorts, isolationSnapshot, compareIsolation, cleanup, startStack } from './stack.js';
+import { isolatedEnv } from './child-env.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const started = Date.now();
@@ -104,7 +105,8 @@ try {
   const code = await new Promise(resolve => {
     testRun = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', ...files], {
       stdio: 'inherit',
-      env: { ...process.env, IT_GATEWAY_URL: config.gatewayUrl, IT_JWT_SECRET: config.jwtSecret, IT_JTI_FILE: config.jtiFile, IT_MONGO_URI: config.mongoUri(config.db), IT_REDIS_URL: config.redisUrl, IT_DRIVER_LOCATION_TTL: String(config.driverLocationTtlSeconds) },
+      // Sin .env ni variables de conexión heredadas: migration.test.js lanza migrate.js desde aquí.
+      env: isolatedEnv(process.env, { IT_GATEWAY_URL: config.gatewayUrl, IT_JWT_SECRET: config.jwtSecret, IT_JTI_FILE: config.jtiFile, IT_MONGO_URI: config.mongoUri(config.db), IT_REDIS_URL: config.redisUrl, IT_DRIVER_LOCATION_TTL: String(config.driverLocationTtlSeconds) }),
     });
     testRun.on('exit', c => resolve(c ?? 1));
   });
