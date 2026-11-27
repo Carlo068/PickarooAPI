@@ -23,6 +23,7 @@ export function scyllaConfig(env = process.env) {
   }
   if (flag(env.SCYLLADB_SSL, false)) {
     base.sslOptions = { rejectUnauthorized: flag(env.SCYLLADB_SSL_REJECT_UNAUTHORIZED, true) };
+    if (env.SCYLLADB_CA_PEM) base.sslOptions.ca = env.SCYLLADB_CA_PEM.replace(/\\n/g, '\n');
   }
 
   const strategy = env.SCYLLADB_REPLICATION_CLASS || 'SimpleStrategy';
