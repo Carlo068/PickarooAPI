@@ -7,6 +7,7 @@ import { startStandaloneServer } from '@apollo/server/standalone';
 import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLScalarType, Kind, parse } from 'graphql';
 import mongoose from 'mongoose';
+import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 
 import { User, Category, Product, Package, Store, Order, ShoppingList, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
@@ -1042,6 +1043,10 @@ const resolvers = {
 
   Mutation: {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
+    uploadCatalogImage: async (_, { storeId, dataUrl }, ctx) => {
+      await requireCatalogStore(ctx, storeId);
+      return uploadCatalogImage(dataUrl);
+    },
 
     // ---------- Usuarios ----------
     // Registro abierto: siempre CUSTOMER. Otro rol solo con users:manage.

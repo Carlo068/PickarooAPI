@@ -331,6 +331,8 @@ type MenuItem {
 }
 
 type Mutation {
+  """Carga una imagen de catálogo (máximo 5 MB); requiere catalog:manage."""
+  uploadCatalogImage(storeId: ID!, dataUrl: String!): UploadedImage!
   login(input: LoginInput!): AuthPayload!
 
   """
@@ -914,6 +916,12 @@ enum Unit {
   UNIDAD
   KG
   LITRO
+}
+
+"""Imagen de catálogo cargada en Cloudinary."""
+type UploadedImage {
+  url: String!
+  publicId: String!
 }
 
 """
