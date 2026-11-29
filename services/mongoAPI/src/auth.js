@@ -386,18 +386,23 @@ export const createAuthResolvers = redisClient => {
       login: async (_, { input }, ctx) => {
         if (!redisClient.isReady) throw sessionsUnavailable();
 
-        const email = input.email.trim().toLowerCase();
+        const identifier = String(input.identifier ?? input.email ?? '').trim().toLowerCase();
+        const email = identifier;
         // Un "correo" de más de 320 caracteres no puede existir: mismo error que cualquier credencial mala,
         // sin buscarlo ni gastar scrypt (y sin que el texto hostil llegue a la bitácora completo).
         if (email.length > MAX_EMAIL_LENGTH) {
           emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
-        const user = await User.findOne({ email }).select('+passwordHash');
+        if (typeof input.password !== 'string' || input.password.length > 1024) {
+          emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
+          throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
+        }
+        const user = await User.findOne({ $or: [{ email }, { username: email }] }).select('+passwordHash');
         const valid = verifyPassword(input.password, user?.passwordHash);
         // Mismo mensaje para correo inexistente, contraseña incorrecta o cuenta desactivada;
         // el motivo real queda en la bitácora.
-        if (!user || !valid || !user.isActive) {
+        if (!user || !valid || !user.isActive || !user.emailVerified) {
           emitEvent(loginFailedEvent({ user, valid, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }

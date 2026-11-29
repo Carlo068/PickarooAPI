@@ -18,7 +18,7 @@ export const ERROR_CODES = {
     description: 'Hay sesión, pero no permiso para la operación o el recurso. `reason` indica cuál regla (ver FORBIDDEN_REASONS).',
     fields: ['reason', 'permission?', 'storeId?', 'status?'],
   },
-  INVALID_CREDENTIALS: { description: 'Correo o contraseña incorrectos, o cuenta desactivada (no se distingue a propósito).', fields: [] },
+  INVALID_CREDENTIALS: { description: 'Usuario o correo incorrectos, contraseña incorrecta o cuenta desactivada (no se distingue a propósito).', fields: [] },
   INVALID_REFRESH_TOKEN: {
     description: 'El refresh token no existe, venció, fue revocado, es de una familia ya cerrada o su cuenta está desactivada (no se distingue a propósito); hay que iniciar sesión con la contraseña.',
     fields: [],
@@ -31,6 +31,7 @@ export const ERROR_CODES = {
     description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor o bitácora); conviene reintentar.',
     fields: ['service?'],
   },
+  RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación; esperar antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
 
   // ---------- Validación y datos ----------
   VALIDATION_ERROR: {
@@ -40,7 +41,10 @@ export const ERROR_CODES = {
   NOT_FOUND: { description: 'La entidad referenciada no existe.', fields: ['entity', 'id'] },
   DUPLICATE_VALUE: { description: 'Ya existe un registro con ese valor único.', fields: ['field?'] },
   EMAIL_ALREADY_REGISTERED: { description: 'Ya hay un usuario registrado con ese correo.', fields: ['field'] },
+  EMAIL_DELIVERY_UNAVAILABLE: { description: 'No se pudo entregar el correo transaccional; se puede solicitar un reenvío.', fields: ['status?'] },
+  INVALID_USERNAME: { description: 'El nombre de usuario no cumple el formato permitido.', fields: [] },
   PASSWORD_TOO_SHORT: { description: 'La contraseña es más corta que el mínimo.', fields: ['minLength'] },
+  PASSWORD_TOO_LONG: { description: 'La contraseña excede el máximo permitido.', fields: ['maxLength'] },
   INVALID_NAME: { description: 'El nombre del producto o paquete tiene menos del mínimo de caracteres.', fields: ['entity', 'minLength'] },
   INVALID_PRICE: { description: 'El precio del producto o paquete no es un número positivo.', fields: ['entity'] },
   INVALID_STOCK: { description: 'El stock no es un entero no negativo.', fields: [] },

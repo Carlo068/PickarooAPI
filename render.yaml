@@ -26,6 +26,12 @@ services:
         sync: false
       - key: NEO4J_PASSWORD
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM_EMAIL
+        sync: false
+      - key: CUSTOMER_WEB_URL
+        sync: false
       # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
       # en el panel de Render, RABBITMQ_URL, SCYLLADB_CONTACT_POINTS, SCYLLADB_USERNAME, SCYLLADB_PASSWORD,
       # SCYLLADB_DATACENTER, SCYLLADB_SSL=true y SCYLLADB_CREATE_KEYSPACE=false (ver README).

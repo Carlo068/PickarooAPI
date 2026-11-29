@@ -251,6 +251,7 @@ input CreateOrderInput {
 input CreateUserInput {
   name: String!
   email: String!
+  username: String
 
   """Mínimo 8 caracteres."""
   password: String!
@@ -260,6 +261,13 @@ input CreateUserInput {
   En el registro abierto siempre es CUSTOMER; otro rol requiere el permiso users:manage.
   """
   role: UserRole = CUSTOMER
+}
+
+type CustomerRegistrationResult {
+  """
+  Siempre true para no revelar si el correo o usuario ya estaban registrados.
+  """
+  accepted: Boolean!
 }
 
 scalar DateTime
@@ -315,7 +323,11 @@ input LocationInput {
 }
 
 input LoginInput {
-  email: String!
+  """
+  Usuario o correo electrónico. `email` se conserva por compatibilidad con clientes existentes.
+  """
+  identifier: String
+  email: String
   password: String!
 }
 
@@ -334,6 +346,12 @@ type Mutation {
   """Carga una imagen de catálogo (máximo 5 MB); requiere catalog:manage."""
   uploadCatalogImage(storeId: ID!, dataUrl: String!): UploadedImage!
   login(input: LoginInput!): AuthPayload!
+  registerCustomer(input: CreateUserInput!): CustomerRegistrationResult!
+  resendCustomerVerification(email: String!): Boolean!
+  verifyCustomerEmail(token: String!): Boolean!
+  updateCustomerProfile(name: String!, username: String!): User!
+  requestCustomerEmailChange(email: String!): Boolean!
+  changeCustomerPassword(currentPassword: String!, newPassword: String!): Boolean!
 
   """
   Canjea un refresh token por una sesión nueva (permisos releídos de Neo4j) y otro refresh token. Público: no lleva Authorization. Un reintento con el mismo token dentro de la ventana de gracia devuelve el mismo resultado. Errores: INVALID_REFRESH_TOKEN, REFRESH_TOKEN_REUSED (borrar el token e ir al login), SERVICE_UNAVAILABLE (conservar el token y reintentar).
@@ -930,6 +948,7 @@ Usuario del subgrafo pickaroo: el gateway resuelve sus campos (nombre, correo…
 type User {
   id: ID!
   name: String!
+  username: String
   email: String!
   avatarUrl: String
   role: UserRole!

@@ -53,7 +53,9 @@ export function userView(d) {
   return withDefault({
     id: String(d._id ?? d.id),
     name: d.name,
+    username: d.username ?? null,
     email: d.email,
+    emailVerified: d.emailVerified ?? true,
     avatarUrl: d.avatarUrl ?? null,
     role: d.role,
     isActive: d.isActive,

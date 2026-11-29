@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import fs from 'fs';
+import { createHash, randomBytes } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ApolloServer } from '@apollo/server';
@@ -43,7 +44,7 @@ import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, l
 import { formatApiError } from './infrastructure/format-error.js';
 import { redisClient, initRedis } from './infrastructure/redis-om.js';
 import { getProduct, invalidateProducts, getUser, cacheUser, userView } from './infrastructure/entity-cache.js';
-import { hashPassword } from './infrastructure/passwords.js';
+import { hashPassword, verifyPassword } from './infrastructure/passwords.js';
 import * as cartStore from './infrastructure/cart-store.js';
 import { saveQuote, getQuote, deleteQuote } from './infrastructure/quote-store.js';
 import { createLocationStore } from './infrastructure/location-store.js';
@@ -52,6 +53,7 @@ import { initNeo4j, isNeo4jReady } from './infrastructure/neo4j.js';
 import * as rbac from './infrastructure/rbac-graph.js';
 import { initEvents, emitEvent, diff, auditPlugin, CATEGORIES } from './infrastructure/events.js';
 import { userRegisteredEvent } from './infrastructure/security-events.js';
+import { sendTransactionalEmail } from './infrastructure/email-provider.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden } from './auth.js';
 import {
@@ -232,6 +234,20 @@ const managedPackage = (ctx, id) => managedItem(ctx, PERMISSIONS.CATALOG_MANAGE,
 // administra su catálogo o su inventario sí los ve.
 const activeStoreIds = () => Store.find({ isActive: true }).distinct('_id');
 const storeVisible = (ctx, store) => store.isActive || seesStoreItems(ctx.currentUser, store._id);
+
+async function enforceAuthRateLimit(action, ctx, limit = 5) {
+  if (!redisClient.isReady) throw new DomainError('El servicio de registro no está disponible temporalmente.', 'SERVICE_UNAVAILABLE', { service: 'RATE_LIMIT' });
+  const ipHash = createHash('sha256').update(String(ctx.ip || 'unknown')).digest('hex').slice(0, 24);
+  const key = `auth-rate:${action}:${ipHash}`;
+  try {
+    const count = await redisClient.incr(key);
+    if (count === 1) await redisClient.expire(key, 3600);
+    if (count > limit) throw new DomainError('Intenta de nuevo más tarde.', 'RATE_LIMITED', { retryAfterSeconds: 3600 });
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError('El servicio de registro no está disponible temporalmente.', 'SERVICE_UNAVAILABLE', { service: 'RATE_LIMIT' });
+  }
+}
 
 // Un producto o paquete que se resuelve por id para mostrarlo: null si es de
 // una sucursal inactiva (o sin sucursal) y quien consulta no administra sus
@@ -1043,17 +1059,112 @@ const resolvers = {
 
   Mutation: {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
+    registerCustomer: async (_, { input }, ctx) => {
+      await enforceAuthRateLimit('register', ctx, 5);
+      const email = input.email.trim().toLowerCase();
+      const username = input.username?.trim().toLowerCase();
+      if (input.password.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
+      if (input.password.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
+      if (!username || !/^[a-z0-9_]{3,32}$/.test(username)) throw new DomainError('El usuario debe tener entre 3 y 32 caracteres: letras, números o guion bajo.', 'INVALID_USERNAME');
+      if (await User.exists({ $or: [{ email }, { username }] })) return { accepted: true };
+      const token = randomBytes(32).toString('base64url');
+      let user;
+      try { user = await User.create({ name: input.name, email, username, avatarUrl: input.avatarUrl, role: DEFAULT_ROLE,
+        emailVerified: false, emailVerificationTokenHash: createHash('sha256').update(token).digest('hex'),
+        emailVerificationExpiresAt: new Date(Date.now() + 30 * 60_000), passwordHash: hashPassword(input.password) }); }
+      catch (error) { if (error?.code === 11000) return { accepted: true }; throw error; }
+      const verifyUrl = `${process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com'}/verify-email?token=${encodeURIComponent(token)}`;
+      await sendTransactionalEmail({ to: email, subject: 'Verifica tu cuenta Pickaroo', text: `Confirma tu correo en los próximos 30 minutos: ${verifyUrl}`, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
+        .catch(() => console.warn('No se pudo entregar un correo de verificación; el cliente puede solicitar un reenvío.'));
+      emitEvent(userRegisteredEvent({ user, role: DEFAULT_ROLE, admin: ctx.currentUser }), ctx);
+      emitEvent({ type: 'CUSTOMER_REGISTRATION_PENDING', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: DEFAULT_ROLE, targetType: 'USER', targetId: user._id }, ctx);
+      cacheUser(user);
+      return { accepted: true };
+    },
+    resendCustomerVerification: async (_, { email }, ctx) => {
+      await enforceAuthRateLimit('verify-resend', ctx, 3);
+      const user = await User.findOne({ email: email.trim().toLowerCase(), role: DEFAULT_ROLE, emailVerified: false });
+      if (!user) return true;
+      const token = randomBytes(32).toString('base64url');
+      user.emailVerificationTokenHash = createHash('sha256').update(token).digest('hex');
+      user.emailVerificationExpiresAt = new Date(Date.now() + 30 * 60_000);
+      await user.save();
+      const verifyUrl = `${process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com'}/verify-email?token=${encodeURIComponent(token)}`;
+      await sendTransactionalEmail({ to: user.email, subject: 'Verifica tu cuenta Pickaroo', text: `Confirma tu correo en los próximos 30 minutos: ${verifyUrl}`, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
+        .catch(() => console.warn('No se pudo entregar un reenvío de verificación.'));
+      return true;
+    },
+    verifyCustomerEmail: async (_, { token }, ctx) => {
+      await enforceAuthRateLimit('verify-email', ctx, 20);
+      if (!token || token.length > 128) return false;
+      const hash = createHash('sha256').update(token).digest('hex');
+      const user = await User.findOne({ emailVerificationTokenHash: hash, emailVerificationExpiresAt: { $gt: new Date() } }).select('+emailVerificationTokenHash +emailVerificationExpiresAt');
+      if (!user) return false;
+      const emailChange = Boolean(user.pendingEmail);
+      if (user.pendingEmail) {
+        if (await User.exists({ email: user.pendingEmail, _id: { $ne: user._id } })) return false;
+        user.email = user.pendingEmail;
+        user.pendingEmail = undefined;
+      }
+      user.emailVerified = true;
+      user.emailVerificationTokenHash = undefined;
+      user.emailVerificationExpiresAt = undefined;
+      await user.save();
+      emitEvent({ type: emailChange ? 'CUSTOMER_EMAIL_CHANGED' : 'CUSTOMER_EMAIL_VERIFIED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
+      return true;
+    },
+    updateCustomerProfile: async (_, { name, username }, ctx) => {
+      const userId = requireAuth(ctx).id;
+      const normalized = username.trim().toLowerCase();
+      if (!/^[a-z0-9_]{3,32}$/.test(normalized)) throw new DomainError('El usuario debe tener entre 3 y 32 caracteres: letras, números o guion bajo.', 'INVALID_USERNAME');
+      const user = await User.findById(userId);
+      if (!user) throw notFound('USER', userId);
+      user.name = name.trim();
+      user.username = normalized;
+      await user.save();
+      emitEvent({ type: 'CUSTOMER_PROFILE_UPDATED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
+      return cacheUser(user);
+    },
+    changeCustomerPassword: async (_, { currentPassword, newPassword }, ctx) => {
+      if (currentPassword.length > 1024) throw new DomainError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
+      if (newPassword.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
+      if (newPassword.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
+      const userId = requireAuth(ctx).id;
+      const user = await User.findById(userId).select('+passwordHash');
+      if (!user || !verifyPassword(currentPassword, user.passwordHash)) throw new DomainError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
+      await authResolvers.Mutation.logoutAllDevices(null, {}, ctx);
+      user.passwordHash = hashPassword(newPassword);
+      await user.save();
+      emitEvent({ type: 'CUSTOMER_PASSWORD_CHANGED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
+      return true;
+    },
+    requestCustomerEmailChange: async (_, { email }, ctx) => {
+      await enforceAuthRateLimit('email-change', ctx, 5);
+      const user = await User.findById(requireAuth(ctx).id);
+      if (!user) throw notFound('USER', ctx.currentUser.id);
+      const normalized = email.trim().toLowerCase();
+      if (await User.exists({ email: normalized, _id: { $ne: user._id } })) throw new DomainError('Ese correo ya está registrado.', 'EMAIL_ALREADY_REGISTERED');
+      const token = randomBytes(32).toString('base64url');
+      user.pendingEmail = normalized;
+      user.emailVerificationTokenHash = createHash('sha256').update(token).digest('hex');
+      user.emailVerificationExpiresAt = new Date(Date.now() + 30 * 60_000);
+      await user.save();
+      await sendTransactionalEmail({ to: normalized, subject: 'Confirma tu nuevo correo Pickaroo', text: `Confirma el cambio en los próximos 30 minutos: ${(process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com')}/verify-email?token=${encodeURIComponent(token)}`, idempotencyKey: `customer-email:${user._id}:${createHash('sha256').update(token).digest('hex')}` });
+      emitEvent({ type: 'CUSTOMER_EMAIL_CHANGE_REQUESTED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
+      return true;
+    },
     uploadCatalogImage: async (_, { storeId, dataUrl }, ctx) => {
       await requireCatalogStore(ctx, storeId);
       return uploadCatalogImage(dataUrl);
     },
 
     // ---------- Usuarios ----------
-    // Registro abierto: siempre CUSTOMER. Otro rol solo con users:manage.
+    // Administrative provisioning only. Customer self-registration must verify email.
     createUser: async (_, { input }, ctx) => {
       const { password, role = DEFAULT_ROLE, ...rest } = input;
-      if (role !== DEFAULT_ROLE) requirePermission(ctx, PERMISSIONS.USERS_MANAGE);
+      requirePermission(ctx, PERMISSIONS.USERS_MANAGE);
       if (password.length < 8) throw new DomainError('La contraseña debe tener al menos 8 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 8 });
+      if (password.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
       const user = await User.create({ ...rest, role, passwordHash: hashPassword(password) });
       // El nodo en Neo4j se crea ya; si el grafo no responde, se crea en su primer login.
       if (isNeo4jReady()) {
