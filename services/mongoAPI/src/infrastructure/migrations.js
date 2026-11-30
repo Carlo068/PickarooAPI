@@ -7,7 +7,7 @@
 // ============================================================
 
 import mongoose from 'mongoose';
-import { Product, Package, Store, Order } from './models/index.js';
+import { Product, Package, Store, Order, User } from './models/index.js';
 import { planCatalogStoreBackfill, planStatusHistoryBackfill } from '../domain/migrations.js';
 
 // Sin storeId = campo ausente o null.
@@ -66,6 +66,21 @@ export async function backfillStatusHistory(log = console) {
   return { orders: modified };
 }
 
+// Email is the only sign-in identifier. Remove its retired secondary field
+// from existing Mongo documents as well as from the Mongoose model/index.
+export async function removeRetiredIdentityField(log = console) {
+  const result = await User.collection.updateMany(
+    { username: { $exists: true } },
+    { $unset: { username: '' } },
+  );
+  log.log(`🧭 Migración identidad por correo: datos de acceso antiguos eliminados ${result.modifiedCount}.`);
+  return { users: result.modifiedCount };
+}
+
 export async function runMigrations(log = console) {
-  return { catalogStores: await backfillCatalogStores(log), statusHistory: await backfillStatusHistory(log) };
+  return {
+    catalogStores: await backfillCatalogStores(log),
+    statusHistory: await backfillStatusHistory(log),
+    retiredIdentityField: await removeRetiredIdentityField(log),
+  };
 }

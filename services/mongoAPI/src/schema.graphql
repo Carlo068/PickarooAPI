@@ -43,7 +43,6 @@ type Address {
 type User @key(fields: "id") {
   id: ID!
   name: String!
-  username: String
   email: String!
   avatarUrl: String
   role: UserRole!
@@ -361,7 +360,6 @@ input AddressInput {
 input CreateUserInput {
   name: String!
   email: String!
-  username: String
   "Mínimo 8 caracteres."
   password: String!
   avatarUrl: String
@@ -370,9 +368,7 @@ input CreateUserInput {
 }
 
 input LoginInput {
-  "Usuario o correo electrónico. `email` se conserva por compatibilidad con clientes existentes."
-  identifier: String
-  email: String
+  email: String!
   password: String!
 }
 
@@ -393,7 +389,7 @@ type AuthPayload {
 }
 
 type CustomerRegistrationResult {
-  "Siempre true para no revelar si el correo o usuario ya estaban registrados."
+  "Siempre true para no revelar si el correo ya estaba registrado."
   accepted: Boolean!
 }
 
@@ -641,7 +637,7 @@ type Mutation {
   registerCustomer(input: CreateUserInput!): CustomerRegistrationResult!
   resendCustomerVerification(email: String!): Boolean!
   verifyCustomerEmail(token: String!): Boolean!
-  updateCustomerProfile(name: String!, username: String!): User!
+  updateCustomerProfile(name: String!): User!
   requestCustomerEmailChange(email: String!): Boolean!
   changeCustomerPassword(currentPassword: String!, newPassword: String!): Boolean!
   "Canjea un refresh token por una sesión nueva (permisos releídos de Neo4j) y otro refresh token. Público: no lleva Authorization. Un reintento con el mismo token dentro de la ventana de gracia devuelve el mismo resultado. Errores: INVALID_REFRESH_TOKEN, REFRESH_TOKEN_REUSED (borrar el token e ir al login), SERVICE_UNAVAILABLE (conservar el token y reintentar)."

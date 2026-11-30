@@ -42,7 +42,6 @@ export const ERROR_CODES = {
   DUPLICATE_VALUE: { description: 'Ya existe un registro con ese valor único.', fields: ['field?'] },
   EMAIL_ALREADY_REGISTERED: { description: 'Ya hay un usuario registrado con ese correo.', fields: ['field'] },
   EMAIL_DELIVERY_UNAVAILABLE: { description: 'No se pudo entregar el correo transaccional; se puede solicitar un reenvío.', fields: ['status?'] },
-  INVALID_USERNAME: { description: 'El nombre de usuario no cumple el formato permitido.', fields: [] },
   PASSWORD_TOO_SHORT: { description: 'La contraseña es más corta que el mínimo.', fields: ['minLength'] },
   PASSWORD_TOO_LONG: { description: 'La contraseña excede el máximo permitido.', fields: ['maxLength'] },
   INVALID_NAME: { description: 'El nombre del producto o paquete tiene menos del mínimo de caracteres.', fields: ['entity', 'minLength'] },

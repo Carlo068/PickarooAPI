@@ -1062,14 +1062,12 @@ const resolvers = {
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();
-      const username = input.username?.trim().toLowerCase();
       if (input.password.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
       if (input.password.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
-      if (!username || !/^[a-z0-9_]{3,32}$/.test(username)) throw new DomainError('El usuario debe tener entre 3 y 32 caracteres: letras, números o guion bajo.', 'INVALID_USERNAME');
-      if (await User.exists({ $or: [{ email }, { username }] })) return { accepted: true };
+      if (await User.exists({ email })) return { accepted: true };
       const token = randomBytes(32).toString('base64url');
       let user;
-      try { user = await User.create({ name: input.name, email, username, avatarUrl: input.avatarUrl, role: DEFAULT_ROLE,
+      try { user = await User.create({ name: input.name, email, avatarUrl: input.avatarUrl, role: DEFAULT_ROLE,
         emailVerified: false, emailVerificationTokenHash: createHash('sha256').update(token).digest('hex'),
         emailVerificationExpiresAt: new Date(Date.now() + 30 * 60_000), passwordHash: hashPassword(input.password) }); }
       catch (error) { if (error?.code === 11000) return { accepted: true }; throw error; }
@@ -1113,14 +1111,11 @@ const resolvers = {
       emitEvent({ type: emailChange ? 'CUSTOMER_EMAIL_CHANGED' : 'CUSTOMER_EMAIL_VERIFIED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
       return true;
     },
-    updateCustomerProfile: async (_, { name, username }, ctx) => {
+    updateCustomerProfile: async (_, { name }, ctx) => {
       const userId = requireAuth(ctx).id;
-      const normalized = username.trim().toLowerCase();
-      if (!/^[a-z0-9_]{3,32}$/.test(normalized)) throw new DomainError('El usuario debe tener entre 3 y 32 caracteres: letras, números o guion bajo.', 'INVALID_USERNAME');
       const user = await User.findById(userId);
       if (!user) throw notFound('USER', userId);
       user.name = name.trim();
-      user.username = normalized;
       await user.save();
       emitEvent({ type: 'CUSTOMER_PROFILE_UPDATED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
       return cacheUser(user);

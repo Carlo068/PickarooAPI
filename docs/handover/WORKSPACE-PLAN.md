@@ -109,7 +109,7 @@ The real API wins wherever it already covers something; the API gets new operati
 | Topic | Android mock | PickarooAPI | Decision |
 |---|---|---|---|
 | Transport | REST `/api/v1` with Retrofit | GraphQL through the gateway | Android uses **Apollo Kotlin** in its `Remote*Repository` classes. Screens and ViewModels don't change. |
-| Login | username + password | email + password | Android login field becomes email. |
+| Login | email + password | email + password | A single email identity is shared across Android and web. |
 | Session | 15-min access + rotating refresh token | 1 h JWT backed by a Redis session; no refresh | Add `refreshToken` to the API (A4, required). `AuthorizedCalls` already refreshes and retries once. |
 | Roles | customer / staff / owner / driver, modes SHOP / DRIVER / CUSTOMER | CUSTOMER / STAFF / DELIVERY / MANAGER / ADMIN | The API adds **OWNER** (A7). Mode SHOP = STAFF, MANAGER or OWNER; DRIVER = DELIVERY. |
 | Permissions | `order:status:update`, `delivery:accept`, … | `orders:prepare`, `orders:deliver`, `catalog:manage`, … | Android maps API permissions to its constants in one function. |

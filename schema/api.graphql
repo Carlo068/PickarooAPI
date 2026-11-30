@@ -251,7 +251,6 @@ input CreateOrderInput {
 input CreateUserInput {
   name: String!
   email: String!
-  username: String
 
   """Mínimo 8 caracteres."""
   password: String!
@@ -264,9 +263,7 @@ input CreateUserInput {
 }
 
 type CustomerRegistrationResult {
-  """
-  Siempre true para no revelar si el correo o usuario ya estaban registrados.
-  """
+  """Siempre true para no revelar si el correo ya estaba registrado."""
   accepted: Boolean!
 }
 
@@ -323,11 +320,7 @@ input LocationInput {
 }
 
 input LoginInput {
-  """
-  Usuario o correo electrónico. `email` se conserva por compatibilidad con clientes existentes.
-  """
-  identifier: String
-  email: String
+  email: String!
   password: String!
 }
 
@@ -349,7 +342,7 @@ type Mutation {
   registerCustomer(input: CreateUserInput!): CustomerRegistrationResult!
   resendCustomerVerification(email: String!): Boolean!
   verifyCustomerEmail(token: String!): Boolean!
-  updateCustomerProfile(name: String!, username: String!): User!
+  updateCustomerProfile(name: String!): User!
   requestCustomerEmailChange(email: String!): Boolean!
   changeCustomerPassword(currentPassword: String!, newPassword: String!): Boolean!
 
@@ -948,7 +941,6 @@ Usuario del subgrafo pickaroo: el gateway resuelve sus campos (nombre, correo…
 type User {
   id: ID!
   name: String!
-  username: String
   email: String!
   avatarUrl: String
   role: UserRole!
