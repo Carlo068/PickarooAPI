@@ -140,6 +140,7 @@ export const ERROR_CODES = {
 
   // ---------- Roles y sucursales de usuarios ----------
   UNKNOWN_ROLE: { description: 'El rol indicado no existe.', fields: ['role'] },
+  STAFF_ACCOUNT_UNAVAILABLE: { description: 'No se puede asignar esta cuenta como personal (no existe, está inactiva o no confirmó el correo).', fields: [] },
   ROLE_GRAPH_NODE_NOT_FOUND: { description: 'El usuario o la sucursal no existen en el grafo de roles (Neo4j).', fields: ['userId', 'storeId?'] },
   USER_NOT_ASSIGNED_TO_STORE: { description: 'El usuario no está asignado a esa sucursal.', fields: ['userId', 'storeId'] },
 

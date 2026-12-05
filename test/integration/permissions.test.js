@@ -79,12 +79,15 @@ test('owner scope: ADMIN assigns one owner; owner manages only their stores and 
   assert.deepEqual(ownerSession.access.stores.map(s => s.id), [store.id]);
   const storeList = await ok('{ stores(activeOnly: false) { id } }', {}, ownerSession.token);
   assert.deepEqual(storeList.stores.map(s => s.id), [store.id]);
+  await fails('STAFF_ACCOUNT_UNAVAILABLE', 'mutation($email: String!, $s: ID!, $r: UserRole!) { assignStoreStaffByEmail(email: $email, storeId: $s, role: $r) { role } }', {
+    email: `missing-${uid()}@example.test`, s: store.id, r: 'STAFF',
+  }, ownerSession.token);
 
   const staff = await newUser('CUSTOMER');
-  const assigned = await ok('mutation($u: ID!, $s: ID!, $r: UserRole!) { assignStoreStaffRole(userId: $u, storeId: $s, role: $r) { role stores { id } } }', {
-    u: staff.id, s: store.id, r: 'MANAGER',
+  const assigned = await ok('mutation($email: String!, $s: ID!, $r: UserRole!) { assignStoreStaffByEmail(email: $email, storeId: $s, role: $r) { role stores { id } } }', {
+    email: staff.email.toUpperCase(), s: store.id, r: 'MANAGER',
   }, ownerSession.token);
-  assert.equal(assigned.assignStoreStaffRole.role, 'MANAGER');
+  assert.equal(assigned.assignStoreStaffByEmail.role, 'MANAGER');
   const { storeStaff } = await ok('query($s: ID!) { storeStaff(storeId: $s) { id role } }', { s: store.id }, ownerSession.token);
   assert.equal(storeStaff.find(user => user.id === staff.id)?.role, 'MANAGER');
 
