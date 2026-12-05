@@ -460,6 +460,11 @@ type Mutation {
   assignStoreStaffRole(userId: ID!, storeId: ID!, role: UserRole!): Access!
 
   """
+  Asigna a una cuenta activa y verificada al personal de una sucursal propia. No requiere enumerar usuarios globalmente.
+  """
+  assignStoreStaffByEmail(email: String!, storeId: ID!, role: UserRole!): Access!
+
+  """
   Retira a un miembro del personal de una sucursal propia y revoca sus sesiones.
   """
   removeStoreStaff(userId: ID!, storeId: ID!): Access!

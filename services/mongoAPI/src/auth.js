@@ -637,6 +637,39 @@ export const createAuthResolvers = redisClient => {
         });
       },
 
+      assignStoreStaffByEmail: async (_, { email, storeId, role }, ctx) => {
+        if (!['STAFF', 'DELIVERY', 'MANAGER'].includes(role)) throw new DomainError(`El rol "${role}" no se puede asignar como personal de sucursal.`, 'UNKNOWN_ROLE', { role: String(role) });
+        const actor = requireAuth(ctx);
+        const denial = storeStaffDenial(actor, storeId);
+        if (denial?.reason === 'STORE_NOT_ASSIGNED') throw forbidden('Esa sucursal no pertenece a tu alcance.', 'STORE_NOT_ASSIGNED', { storeId: denial.storeId });
+        if (denial) throw forbidden(`Se requiere el permiso "${denial.permission}".`, 'PERMISSION_REQUIRED', { permission: denial.permission });
+        if (!redisClient.isReady) throw sessionsUnavailable();
+        const normalizedEmail = String(email ?? '').trim().toLowerCase();
+        if (normalizedEmail.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+          throw new DomainError('No se puede asignar esta cuenta como personal (no existe, está inactiva o no confirmó el correo).', 'STAFF_ACCOUNT_UNAVAILABLE');
+        }
+        const user = await User.findOne({ email: normalizedEmail });
+        if (!user || !user.isActive || !user.emailVerified) {
+          throw new DomainError('No se puede asignar esta cuenta como personal (no existe, está inactiva o no confirmó el correo).', 'STAFF_ACCOUNT_UNAVAILABLE');
+        }
+        const managed = await loadOwnerManagedStaff(ctx, user._id, storeId);
+        const permittedStoreIds = managed.actor.role === 'ADMIN' ? null : managed.actor.ownedStoreIds ?? [];
+        const outOfScopeMemberships = managed.access.workStoreIds.filter(id => permittedStoreIds && !permittedStoreIds.includes(String(id)));
+        if (outOfScopeMemberships.length) throw forbidden('El cambio de rol también afectaría sucursales fuera de tu alcance.', 'STORE_NOT_ASSIGNED', { storeIds: outOfScopeMemberships });
+        const store = await Store.findById(storeId);
+        if (!store) throw new DomainError(`Sucursal no encontrada (${storeId}).`, 'NOT_FOUND', { entity: 'STORE', id: String(storeId) });
+        await rbac.syncStores([store]);
+        await rbac.assignStoreStaffRole(managed.user._id, store._id, role);
+        managed.user.role = role;
+        await managed.user.save();
+        await cacheUser(managed.user);
+        return afterAccessChange(managed.user, ctx, {
+          type: 'STORE_STAFF_CHANGED', category: CATEGORIES.ADMIN,
+          reason: `Asignado como ${role} en ${store.name}`,
+          metadata: { action: 'UPSERT', userId: String(managed.user._id), storeId: String(store._id), store: store.name, role },
+        });
+      },
+
       removeStoreStaff: async (_, { userId, storeId }, ctx) => {
         const { user } = await loadOwnerManagedStaff(ctx, userId, storeId);
         const result = await rbac.removeStoreStaff(user._id, storeId);
