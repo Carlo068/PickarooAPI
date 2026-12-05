@@ -112,20 +112,30 @@ export async function refresh(refreshToken) {
 const roleSessions = new Map();
 // Sesión de un usuario del seed, una por rol y por archivo de pruebas.
 export async function session(role) {
-  if (!roleSessions.has(role)) roleSessions.set(role, login(SEED_USERS[role].email, SEED_USERS[role].password));
+  if (!roleSessions.has(role)) {
+    if (role === 'OWNER') {
+      const owner = await newUser('CUSTOMER');
+      const store = await seedStore();
+      await ok('mutation($s: ID!, $u: ID!) { assignStoreOwner(storeId: $s, userId: $u) { role } }', {
+        s: store.id, u: owner.id,
+      }, await tokenOf('ADMIN'));
+      roleSessions.set(role, login(owner.email, owner.password));
+    } else {
+      const credentials = SEED_USERS[role];
+      if (!credentials) throw new Error(`No integration fixture is configured for role ${role}.`);
+      roleSessions.set(role, login(credentials.email, credentials.password));
+    }
+  }
   return roleSessions.get(role);
 }
 export const tokenOf = async role => (await session(role)).token;
 
-// Cliente nuevo (registro abierto) con su sesión: cada prueba que compra usa el suyo.
+// Cliente de prueba aprovisionado por ADMIN con su sesión. El registro público
+// requiere verificación de correo, por lo que no sirve para los flujos de compra.
 export async function newCustomer() {
-  const email = `it-${uid()}@pickaroo.test`;
-  const password = 'Prueba1234';
-  const { createUser } = await ok(`mutation($input: CreateUserInput!) { createUser(input: $input) { id email role } }`, {
-    input: { name: `Cliente IT ${uid()}`, email, password },
-  });
-  const { token } = await login(email, password);
-  return { id: createUser.id, email, password, token };
+  const user = await newUser('CUSTOMER');
+  const { token } = await login(user.email, user.password);
+  return { ...user, token };
 }
 
 // Usuario con un rol de personal, creado por el administrador.

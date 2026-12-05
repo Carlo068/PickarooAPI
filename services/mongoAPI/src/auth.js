@@ -39,13 +39,13 @@ import jwt from 'jsonwebtoken';
 import { GraphQLError } from 'graphql';
 import { User, Store } from './infrastructure/models/index.js';
 import { verifyPassword } from './infrastructure/passwords.js';
-import { cacheUser, getUser } from './infrastructure/entity-cache.js';
+import { cacheUser, getUser, userView } from './infrastructure/entity-cache.js';
 import { isNeo4jReady } from './infrastructure/neo4j.js';
 import * as rbac from './infrastructure/rbac-graph.js';
 import { rbacService } from './infrastructure/rbac.service.js';
 import { emitEvent, requestInfo, CATEGORIES } from './infrastructure/events.js';
-import { loginFailedEvent, loginSuccessEvent, roleChangedEvent, MAX_EMAIL_LENGTH } from './infrastructure/security-events.js';
-import { DEFAULT_ROLE, PERMISSIONS, hasPermission, isRole } from './domain/access.js';
+import { loginFailedEvent, loginSuccessEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH } from './infrastructure/security-events.js';
+import { DEFAULT_ROLE, PERMISSIONS, hasPermission, isRole, storeStaffDenial } from './domain/access.js';
 import { DomainError } from './domain/errors.js';
 import {
   refreshTtlSeconds, refreshGraceSeconds, generateRefreshToken, hashRefreshToken, isWellFormedRefreshToken,
@@ -149,6 +149,8 @@ export const createAuthContext = redisClient => async ({ req }) => {
       role: session.role,
       permissions: session.permissions ?? [],
       storeIds: session.storeIds ?? [],
+      workStoreIds: session.workStoreIds ?? session.storeIds ?? [],
+      ownedStoreIds: session.ownedStoreIds ?? [],
       degraded: Boolean(session.degraded),
     },
     jti: decoded.jti,
@@ -183,7 +185,7 @@ async function resolveAccess(user, ctx, unavailableReason = 'Neo4j no disponible
     actorId: user._id, actorRole: user.role,
     reason: unavailableReason,
   }, ctx);
-  return { role: user.role, permissions: [], storeIds: [], degraded: true };
+  return { role: user.role, permissions: [], storeIds: [], workStoreIds: [], ownedStoreIds: [], degraded: true };
 }
 
 async function safeMenu(userId) {
@@ -202,6 +204,7 @@ const accessView = (userId, access) => ({
   role: access.role,
   permissions: access.permissions,
   storeIds: access.storeIds,
+  ownedStoreIds: access.ownedStoreIds ?? [],
   degraded: Boolean(access.degraded),
 });
 
@@ -222,6 +225,7 @@ function issueSession(user, access, ctx) {
   const token = signSessionToken(user, access.role, jti, iat);
   const session = {
     userId, role: access.role, permissions: access.permissions, storeIds: access.storeIds,
+    workStoreIds: access.workStoreIds ?? access.storeIds, ownedStoreIds: access.ownedStoreIds ?? [],
     degraded: access.degraded, ip: ctx.ip, userAgent: ctx.userAgent, loginAt: new Date().toISOString(),
   };
   return { userId, jti, iat, token, session };
@@ -298,7 +302,7 @@ export const createAuthResolvers = redisClient => {
 
     const user = await User.findById(grace.userId);
     if (!user || !user.isActive) throw refreshFailed(ctx, user ? 'Cuenta desactivada' : 'Usuario inexistente', user);
-    const access = { role: session.role, permissions: session.permissions ?? [], storeIds: session.storeIds ?? [], degraded: Boolean(session.degraded) };
+    const access = { role: session.role, permissions: session.permissions ?? [], storeIds: session.storeIds ?? [], workStoreIds: session.workStoreIds ?? session.storeIds ?? [], ownedStoreIds: session.ownedStoreIds ?? [], degraded: Boolean(session.degraded) };
     const issued = { userId: grace.userId, jti: grace.jti, token: signSessionToken(user, session.role, grace.jti, grace.iat) };
     console.log(`🔄 Canje repetido dentro de la ventana de gracia: ${sessionKey(grace.jti)} familia=${grace.familyId}`);
     emitEvent({
@@ -324,7 +328,7 @@ export const createAuthResolvers = redisClient => {
   // (SESSIONS) y las sesiones abiertas conservan los permisos anteriores hasta
   // vencer (README, "Cambios de acceso inmediatos").
   async function afterAccessChange(user, ctx, event) {
-    emitEvent({ ...event, targetType: 'User', targetId: user._id }, ctx);
+    emitEvent({ ...event, targetType: event.targetType ?? 'User', targetId: event.targetId ?? user._id }, ctx);
     const revoked = await revokeUserSessions(redisClient, user._id);
     if (revoked.sessions || revoked.families) {
       emitEvent({
@@ -334,7 +338,25 @@ export const createAuthResolvers = redisClient => {
       }, ctx);
     }
     const access = await rbac.getAccess(user._id);
-    return accessView(user._id, access ?? { role: user.role, permissions: [], storeIds: [] });
+    return accessView(user._id, access ?? { role: user.role, permissions: [], storeIds: [], ownedStoreIds: [] });
+  }
+
+  async function loadOwnerManagedStaff(ctx, userId, storeId) {
+    const actor = requireAuth(ctx);
+    const denial = storeStaffDenial(actor, storeId);
+    if (denial?.reason === 'STORE_NOT_ASSIGNED') throw forbidden('Esa sucursal no pertenece a tu alcance.', 'STORE_NOT_ASSIGNED', { storeId: denial.storeId });
+    if (denial) throw forbidden(`Se requiere el permiso "${denial.permission}".`, 'PERMISSION_REQUIRED', { permission: denial.permission });
+    if (!redisClient.isReady) throw sessionsUnavailable();
+    if (String(actor.id) === String(userId)) throw forbidden('No puedes cambiar tu propio acceso de personal.', 'CANNOT_CHANGE_OWN_ROLE');
+    const user = await User.findById(userId);
+    if (!user) throw new DomainError(`Usuario no encontrado (${userId}).`, 'NOT_FOUND', { entity: 'USER', id: String(userId) });
+    await rbac.ensureUser({ id: user._id, email: user.email, name: user.name }, isRole(user.role) ? user.role : DEFAULT_ROLE);
+    const access = await rbac.getAccess(user._id);
+    if (!access) throw new DomainError('El acceso del usuario no está disponible.', 'SERVICE_UNAVAILABLE', { service: 'RBAC' });
+    if (access.role === 'OWNER' || access.ownedStoreIds.length) {
+      throw forbidden('Una cuenta propietaria no se puede administrar como personal de sucursal.', 'OWNER_CANNOT_BE_STORE_STAFF');
+    }
+    return { user, access, actor };
   }
 
   async function loadManagedUser(ctx, userId) {
@@ -378,7 +400,22 @@ export const createAuthResolvers = redisClient => {
         if (access) return accessView(userId, access);
         const user = await User.findById(userId).select('role');
         if (!user) return null;
-        return accessView(userId, { role: user.role, permissions: [], storeIds: [], degraded: true });
+        return accessView(userId, { role: user.role, permissions: [], storeIds: [], ownedStoreIds: [], degraded: true });
+      },
+
+      storeStaff: async (_, { storeId, limit = 20, offset = 0 }, ctx) => {
+        const actor = requireAuth(ctx);
+        const denial = storeStaffDenial(actor, storeId);
+        if (denial?.reason === 'STORE_NOT_ASSIGNED') throw forbidden('Esa sucursal no pertenece a tu alcance.', 'STORE_NOT_ASSIGNED', { storeId: denial.storeId });
+        if (denial) throw forbidden(`Se requiere el permiso "${denial.permission}".`, 'PERMISSION_REQUIRED', { permission: denial.permission });
+        const rows = await rbac.listStoreStaff(storeId, { limit: Math.min(Math.max(limit, 1), 100), offset: Math.max(offset, 0) });
+        const ids = rows.map(row => row.userId);
+        const users = ids.length ? await User.find({ _id: { $in: ids } }).exec() : [];
+        const byId = new Map(users.map(user => [String(user._id), user]));
+        return rows.map(row => {
+          const user = byId.get(String(row.userId));
+          return user ? { ...userView(user), role: row.role } : null;
+        }).filter(Boolean);
       },
     },
 
@@ -507,6 +544,7 @@ export const createAuthResolvers = redisClient => {
 
       assignRole: async (_, { userId, role }, ctx) => {
         const user = await loadManagedUser(ctx, userId);
+        if (role === 'OWNER') throw new DomainError('Asigna el rol OWNER mediante assignStoreOwner para vincularlo a una sucursal.', 'BAD_USER_INPUT', { field: 'role' });
         if (String(user._id) === String(ctx.currentUser.id)) throw forbidden('No puedes cambiar tu propio rol.', 'CANNOT_CHANGE_OWN_ROLE');
         const previous = await rbac.setRole(user._id, role);
         user.role = role;
@@ -534,6 +572,84 @@ export const createAuthResolvers = redisClient => {
         return afterAccessChange(user, ctx, {
           type: 'STORE_ASSIGNMENT_CHANGED', category: CATEGORIES.ADMIN,
           reason: `Retirado de ${storeName}`, metadata: { action: 'REMOVE', storeId: String(storeId), store: storeName },
+        });
+      },
+
+      assignStoreOwner: async (_, { userId, storeId }, ctx) => {
+        requirePermission(ctx, PERMISSIONS.STORES_MANAGE);
+        requirePermission(ctx, PERMISSIONS.USERS_MANAGE);
+        if (!redisClient.isReady) throw sessionsUnavailable();
+        const user = await User.findById(userId);
+        if (!user) throw new DomainError(`Usuario no encontrado (${userId}).`, 'NOT_FOUND', { entity: 'USER', id: String(userId) });
+        if (!user.isActive) throw new DomainError('No se puede asignar una cuenta desactivada como propietaria.', 'USER_INACTIVE');
+        if (String(user._id) === String(ctx.currentUser.id)) throw forbidden('No puedes asignarte una sucursal como propietario desde tu propia cuenta admin.', 'CANNOT_CHANGE_OWN_ROLE');
+        const store = await Store.findById(storeId);
+        if (!store) throw new DomainError(`Sucursal no encontrada (${storeId}).`, 'NOT_FOUND', { entity: 'STORE', id: String(storeId) });
+        await rbac.ensureUser({ id: user._id, email: user.email, name: user.name }, isRole(user.role) ? user.role : DEFAULT_ROLE);
+        await rbac.syncStores([store]);
+        const previousOwnerIds = await rbac.setStoreOwner(user._id, store._id);
+        user.role = 'OWNER';
+        await user.save();
+        await cacheUser(user);
+        emitEvent(storeOwnerChangedEvent({ storeId: store._id, storeName: store.name, userId: user._id, previousOwnerIds }), ctx);
+        const affectedUserIds = [...new Set([String(user._id), ...previousOwnerIds.map(String)])];
+        for (const previousOwnerId of previousOwnerIds) {
+          if (String(previousOwnerId) === String(user._id)) continue;
+          const previousAccess = await rbac.getAccess(previousOwnerId);
+          if (previousAccess?.role !== 'OWNER' || previousAccess.ownedStoreIds.length > 0) continue;
+          await rbac.setRole(previousOwnerId, 'CUSTOMER');
+          const previousOwner = await User.findById(previousOwnerId);
+          if (previousOwner && previousOwner.role !== 'CUSTOMER') {
+            previousOwner.role = 'CUSTOMER';
+            await previousOwner.save();
+            await cacheUser(previousOwner);
+          }
+        }
+        for (const affectedId of affectedUserIds) {
+          const revoked = await revokeUserSessions(redisClient, affectedId);
+          if (revoked.sessions || revoked.families) emitEvent({
+            type: 'SESSIONS_REVOKED', category: CATEGORIES.ADMIN, targetType: 'User', targetId: affectedId,
+            reason: 'Cambio de propiedad de sucursal: el usuario debe volver a iniciar sesión.',
+            metadata: { revoked: revoked.sessions, refreshFamilies: revoked.families },
+          }, ctx);
+        }
+        const access = await rbac.getAccess(user._id);
+        return accessView(user._id, access ?? { role: user.role, permissions: [], storeIds: [], ownedStoreIds: [] });
+      },
+
+      assignStoreStaffRole: async (_, { userId, storeId, role }, ctx) => {
+        if (!['STAFF', 'DELIVERY', 'MANAGER'].includes(role)) throw new DomainError(`El rol "${role}" no se puede asignar como personal de sucursal.`, 'UNKNOWN_ROLE', { role: String(role) });
+        const { user, access, actor } = await loadOwnerManagedStaff(ctx, userId, storeId);
+        const permittedStoreIds = actor.role === 'ADMIN' ? null : actor.ownedStoreIds ?? [];
+        const outOfScopeMemberships = access.workStoreIds.filter(id => permittedStoreIds && !permittedStoreIds.includes(String(id)));
+        if (outOfScopeMemberships.length) throw forbidden('El cambio de rol también afectaría sucursales fuera de tu alcance.', 'STORE_NOT_ASSIGNED', { storeIds: outOfScopeMemberships });
+        const store = await Store.findById(storeId);
+        if (!store) throw new DomainError(`Sucursal no encontrada (${storeId}).`, 'NOT_FOUND', { entity: 'STORE', id: String(storeId) });
+        await rbac.syncStores([store]);
+        await rbac.assignStoreStaffRole(user._id, store._id, role);
+        user.role = role;
+        await user.save();
+        await cacheUser(user);
+        return afterAccessChange(user, ctx, {
+          type: 'STORE_STAFF_CHANGED', category: CATEGORIES.ADMIN,
+          reason: `Asignado como ${role} en ${store.name}`,
+          metadata: { action: 'UPSERT', userId: String(user._id), storeId: String(store._id), store: store.name, role },
+        });
+      },
+
+      removeStoreStaff: async (_, { userId, storeId }, ctx) => {
+        const { user } = await loadOwnerManagedStaff(ctx, userId, storeId);
+        const result = await rbac.removeStoreStaff(user._id, storeId);
+        if (!result) throw new DomainError('El usuario no está asignado como personal a esa sucursal.', 'USER_NOT_ASSIGNED_TO_STORE', { userId: String(userId), storeId: String(storeId) });
+        if (result.remainingStoreIds.length === 0) {
+          user.role = 'CUSTOMER';
+          await user.save();
+          await cacheUser(user);
+        }
+        return afterAccessChange(user, ctx, {
+          type: 'STORE_STAFF_CHANGED', category: CATEGORIES.ADMIN,
+          reason: `Retirado de ${result.store}`,
+          metadata: { action: 'REMOVE', userId: String(user._id), storeId: String(storeId), store: result.store, role: user.role },
         });
       },
     },

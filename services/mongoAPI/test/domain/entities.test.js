@@ -32,7 +32,7 @@ describe('constantes', () => {
     assert.deepEqual(ORDER_MODES, ['PICKUP', 'DELIVERY']);
     assert.deepEqual(ORDER_STATUSES, ['PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'IN_DELIVERY', 'DELIVERED', 'CANCELLED']);
     assert.deepEqual(UNITS, ['UNIDAD', 'KG', 'LITRO']);
-    assert.deepEqual(USER_ROLES, ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'ADMIN']);
+    assert.deepEqual(USER_ROLES, ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'OWNER', 'ADMIN']);
     assert.equal(PACKAGE_MIN_ITEMS, 2);
     assert.equal(PACKAGE_MAX_ITEMS, 40);
     assert.deepEqual(UNAVAILABLE_REASONS, ['DELETED', 'INACTIVE', 'OUT_OF_STOCK', 'INSUFFICIENT_STOCK', 'OTHER_STORE']);

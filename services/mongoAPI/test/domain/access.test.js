@@ -10,6 +10,7 @@ import {
   isRole, hasPermission, inStoreScope, requiredOrderPermission, canChangeOrderStatus, canViewOrder, canSeeStatusActor,
   orderStatusDenial, acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial, isAssignedDriver,
   storeItemDenial, managesStoreItems, seesStoreItems, categoryDenial, reportStoreScope,
+  storeStaffDenial, storeManagementDenial,
 } from '../../src/domain/access.js';
 import { ORDER_STATUSES, ORDER_MODES } from '../../src/domain/entities.js';
 
@@ -29,17 +30,17 @@ const menuFor = name => {
   const sees = item => item.roles.some(r => roles.has(r));
   return MENU_CATALOG.filter(sees).map(parent => ({ id: parent.id, children: parent.children.filter(sees).map(c => c.id) }));
 };
-const accessOf = (role, { id = 'u1', storeIds = ['S1'] } = {}) => ({ id, role, permissions: effectivePermissions(role), storeIds });
+const accessOf = (role, { id = 'u1', storeIds = ['S1'] } = {}) => ({ id, role, permissions: effectivePermissions(role), storeIds, ownedStoreIds: role === 'OWNER' ? storeIds : [] });
 
 describe('catálogos', () => {
   test('roles y rol por defecto', () => {
-    assert.deepEqual(ROLES, ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'ADMIN']);
+    assert.deepEqual(ROLES, ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'OWNER', 'ADMIN']);
     assert.equal(DEFAULT_ROLE, 'CUSTOMER');
     assert.deepEqual(ROLE_CATALOG.map(r => r.name), ROLES);
   });
   test('isRole', () => {
     for (const r of ROLES) assert.equal(isRole(r), true);
-    for (const r of ['customer', 'OWNER', '', null, undefined]) assert.equal(isRole(r), false);
+    for (const r of ['customer', '', null, undefined]) assert.equal(isRole(r), false);
   });
   test('los nombres de permiso tienen el formato recurso:acción y el catálogo los describe todos', () => {
     assert.deepEqual(PERMISSION_CATALOG.map(p => p.name).sort(), Object.values(PERMISSIONS).sort());
@@ -57,7 +58,7 @@ describe('catálogos', () => {
   });
   test('herencia directa según el README', () => {
     assert.deepEqual(Object.fromEntries(ROLE_CATALOG.map(r => [r.name, r.inherits])), {
-      CUSTOMER: [], STAFF: ['CUSTOMER'], DELIVERY: ['CUSTOMER'], MANAGER: ['STAFF'], ADMIN: ['MANAGER'],
+      CUSTOMER: [], STAFF: ['CUSTOMER'], DELIVERY: ['CUSTOMER'], MANAGER: ['STAFF'], OWNER: ['MANAGER'], ADMIN: ['OWNER'],
     });
   });
   test('permisos propios según el README', () => {
@@ -66,6 +67,7 @@ describe('catálogos', () => {
       STAFF: [P.ORDERS_PREPARE, P.STOCK_MANAGE].sort(),
       DELIVERY: [P.ORDERS_DELIVER],
       MANAGER: [P.CATALOG_MANAGE, P.REPORTS_VIEW].sort(),
+      OWNER: [P.STAFF_MANAGE],
       ADMIN: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES].sort(),
     });
   });
@@ -87,12 +89,17 @@ describe('permisos efectivos por rol (herencia)', () => {
   test('ADMIN: hereda de MANAGER y STAFF y suma los propios; tiene todos los permisos', () => {
     assert.deepEqual(effectivePermissions('ADMIN'), Object.values(PERMISSIONS).sort());
   });
+  test('OWNER: hereda las operaciones de MANAGER pero el alcance se mantiene en sus tiendas', () => {
+    assert.deepEqual(effectivePermissions('OWNER'), ['catalog:manage', 'orders:prepare', 'reports:view', 'staff:manage', 'stock:manage']);
+    assert.equal(effectivePermissions('OWNER').includes(P.ALL_STORES), false);
+    assert.equal(effectivePermissions('OWNER').includes(P.USERS_MANAGE), false);
+  });
   test('solo ADMIN tiene scope:all_stores', () => {
     for (const r of ROLES) assert.equal(effectivePermissions(r).includes(P.ALL_STORES), r === 'ADMIN');
   });
   test('la herencia no tiene ciclos', () => {
     for (const r of ROLES) assert.ok(effectiveRoles(r).has(r)); // termina y se incluye a sí mismo
-    assert.deepEqual([...effectiveRoles('ADMIN')].sort(), ['ADMIN', 'CUSTOMER', 'MANAGER', 'STAFF']);
+    assert.deepEqual([...effectiveRoles('ADMIN')].sort(), ['ADMIN', 'CUSTOMER', 'MANAGER', 'OWNER', 'STAFF']);
     assert.deepEqual([...effectiveRoles('DELIVERY')].sort(), ['CUSTOMER', 'DELIVERY']);
   });
 });
@@ -100,6 +107,7 @@ describe('permisos efectivos por rol (herencia)', () => {
 describe('menú por rol', () => {
   const tienda = { id: 'tienda', children: ['catalogo', 'carrito', 'mis-pedidos', 'mis-listas'] };
   const sucursal = { id: 'sucursal', children: ['pedidos-sucursal', 'inventario'] };
+  const ownerSucursal = { id: 'sucursal', children: ['pedidos-sucursal', 'inventario', 'sucursales-owner', 'personal'] };
   const reparto = { id: 'reparto', children: ['entregas'] };
 
   test('CUSTOMER: solo Tienda', () => {
@@ -114,9 +122,12 @@ describe('menú por rol', () => {
   test('MANAGER: Tienda, Sucursal y Administración (solo productos y reportes); sin Reparto', () => {
     assert.deepEqual(menuFor('MANAGER'), [tienda, sucursal, { id: 'administracion', children: ['productos', 'reportes'] }]);
   });
+  test('OWNER: herramientas de tienda propia, incluido Sucursales y Mi personal', () => {
+    assert.deepEqual(menuFor('OWNER'), [tienda, ownerSucursal, { id: 'administracion', children: ['productos', 'reportes'] }]);
+  });
   test('ADMIN: todo', () => {
     assert.deepEqual(menuFor('ADMIN'), [
-      tienda, sucursal, reparto,
+      tienda, ownerSucursal, reparto,
       { id: 'administracion', children: ['productos', 'reportes', 'sucursales', 'usuarios', 'auditoria'] },
     ]);
   });
@@ -199,6 +210,7 @@ describe('rutas (CAN_ACCESS) por rol', () => {
     assert.deepEqual(Object.fromEntries(ROUTE_CATALOG.map(r => [r.path, r.roles])), {
       '/catalogo': ['CUSTOMER'], '/carrito': ['CUSTOMER'], '/mis-pedidos': ['CUSTOMER'], '/mis-listas': ['CUSTOMER'],
       '/sucursal/pedidos': ['STAFF'], '/sucursal/inventario': ['STAFF'],
+      '/sucursal/sucursales': ['OWNER'], '/sucursal/personal': ['OWNER'],
       '/reparto/entregas': ['DELIVERY', 'ADMIN'],
       '/admin/catalogo': ['MANAGER'], '/admin/reportes': ['MANAGER'],
       '/admin/sucursales': ['ADMIN'], '/admin/usuarios': ['ADMIN'], '/admin/auditoria': ['ADMIN'],
@@ -209,10 +221,12 @@ describe('rutas (CAN_ACCESS) por rol', () => {
     const CUSTOMER = ['/catalogo', '/carrito', '/mis-pedidos', '/mis-listas'];
     const STAFF = ['/sucursal/pedidos', '/sucursal/inventario'];
     const MANAGER = ['/admin/catalogo', '/admin/reportes'];
+    const OWNER = [...CUSTOMER, ...STAFF, '/sucursal/sucursales', '/sucursal/personal', ...MANAGER];
     assert.deepEqual(reachable('CUSTOMER'), CUSTOMER);
     assert.deepEqual(reachable('STAFF'), [...CUSTOMER, ...STAFF]);
     assert.deepEqual(reachable('DELIVERY'), [...CUSTOMER, '/reparto/entregas']);
     assert.deepEqual(reachable('MANAGER'), [...CUSTOMER, ...STAFF, ...MANAGER]);
+    assert.deepEqual(reachable('OWNER'), OWNER);
     assert.deepEqual(reachable('ADMIN'), ROUTE_CATALOG.map(r => r.path));
   });
   test('casos del enunciado', () => {
@@ -282,10 +296,11 @@ describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
   const orderOf = (mode, over = {}) => ({ id: 'O1', userId: 'cliente', storeId: STORE, mode, ...over });
 
   // Quién puede, según la tabla del README, para cada destino y modo.
-  // prepare: STAFF, MANAGER, ADMIN. deliver: DELIVERY, ADMIN.
-  const PREPARE_ROLES = ['STAFF', 'MANAGER', 'ADMIN'];
+  // prepare: STAFF, MANAGER, OWNER, ADMIN. deliver: DELIVERY, ADMIN.
+  const PREPARE_ROLES = ['STAFF', 'MANAGER', 'OWNER', 'ADMIN'];
   const DELIVER_ROLES = ['DELIVERY', 'ADMIN'];
   const expectedRoles = (to, mode) => {
+    // canChangeOrderStatus checks permission/scope; assertTransition enforces mode.
     if (to === 'IN_DELIVERY') return DELIVER_ROLES;
     if (to === 'DELIVERED') return mode === 'DELIVERY' ? DELIVER_ROLES : PREPARE_ROLES;
     return PREPARE_ROLES; // CONFIRMED, PREPARING, READY, CANCELLED
@@ -356,9 +371,8 @@ describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
     assert.equal(canChangeOrderStatus(accessOf('STAFF'), orderOf('PICKUP'), 'DELIVERED'), true);
   });
   test('IN_DELIVERY para una orden PICKUP: la política de acceso no lo bloquea, lo hace assertTransition', {
-    // El README dice "una orden PICKUP nunca sale a reparto" en la tabla de reglas de acceso,
-    // pero canChangeOrderStatus solo mira el permiso; la prohibición vive en entities.assertTransition.
-    todo: 'README (Reglas de órdenes) atribuye a canChangeOrderStatus que PICKUP nunca sale a reparto; el código solo la aplica en assertTransition.',
+    // La prohibición de modo la valida la máquina de estados antes de persistir.
+    todo: 'La política de acceso por sí sola no valida el modo de la orden.',
   }, () => {
     assert.equal(canChangeOrderStatus(accessOf('DELIVERY'), orderOf('PICKUP'), 'IN_DELIVERY'), false);
   });
@@ -652,6 +666,30 @@ describe('storeItemDenial (catalog:manage y stock:manage por sucursal)', () => {
     assert.equal(seesStoreItems({ ...accessOf('CUSTOMER'), permissions: [P.ALL_STORES] }, 'B'), true);
     assert.equal(seesStoreItems(accessOf('CUSTOMER'), 'A'), false);
     assert.equal(seesStoreItems(null, 'A'), false);
+  });
+});
+
+describe('propiedad y gestión de sucursales', () => {
+  const owner = accessOf('OWNER', { storeIds: ['WORK'] });
+  owner.ownedStoreIds = ['OWNED'];
+
+  test('OWNER solo obtiene alcance de las sucursales propias, aunque tenga WORKS_AT en otra', () => {
+    assert.equal(inStoreScope(owner, 'OWNED'), true);
+    assert.equal(inStoreScope(owner, 'WORK'), false);
+    assert.deepEqual(storeStaffDenial(owner, 'OWNED'), null);
+    assert.deepEqual(storeStaffDenial(owner, 'WORK'), { reason: 'STORE_NOT_ASSIGNED', storeId: 'WORK' });
+  });
+
+  test('solo ADMIN puede administrar propietarios y crear sucursales; OWNER actualiza solo las propias', () => {
+    assert.deepEqual(storeManagementDenial(owner, 'OWNED'), null);
+    assert.deepEqual(storeManagementDenial(owner, 'WORK'), { reason: 'STORE_NOT_ASSIGNED', storeId: 'WORK' });
+    assert.deepEqual(storeManagementDenial(accessOf('MANAGER'), 'OWNED'), { reason: 'PERMISSION_REQUIRED', permission: P.STORES_MANAGE });
+    assert.deepEqual(storeManagementDenial(accessOf('ADMIN', { storeIds: [] }), 'ANY'), null);
+  });
+
+  test('el personal sin staff:manage no puede consultar ni cambiar la plantilla', () => {
+    assert.deepEqual(storeStaffDenial(accessOf('MANAGER'), 'S1'), { reason: 'PERMISSION_REQUIRED', permission: P.STAFF_MANAGE });
+    assert.deepEqual(storeStaffDenial(accessOf('STAFF'), 'S1'), { reason: 'PERMISSION_REQUIRED', permission: P.STAFF_MANAGE });
   });
 });
 

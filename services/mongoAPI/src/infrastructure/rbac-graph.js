@@ -4,6 +4,7 @@
 //   (:User {id})-[:HAS_ROLE]->(:Role {name})-[:INHERITS]->(:Role)   (superior)->(inferior)
 //   (:Role)-[:HAS_PERMISSION]->(:Permission {name})
 //   (:User)-[:WORKS_AT]->(:Store {id})
+//   (:User)-[:OWNS]->(:Store {id})
 //   (:Role)-[:CAN_ACCESS]->(:Route {path})                         solo el rol más bajo
 //   (:Role)-[:CAN_VIEW_MENU]->(:MenuNode {id, title, order})-[:NAVIGATES_TO]->(:Route)
 //   (:MenuNode)-[:HAS_CHILD]->(:MenuNode)
@@ -134,16 +135,18 @@ export async function ensureUser({ id, email, name }, fallbackRole) {
   );
 }
 
-// Rol directo + permisos efectivos (incluye los heredados) + sucursales asignadas.
+// Rol directo + permisos efectivos + sucursales laborales y propias.
 // null si el usuario no tiene nodo o rol en el grafo.
 export async function getAccess(userId) {
   const [row] = await readQuery(
     `MATCH (u:User {id: $userId})-[:HAS_ROLE]->(r:Role)
      OPTIONAL MATCH (r)-[:INHERITS*0..]->(:Role)-[:HAS_PERMISSION]->(p:Permission)
      WITH u, r, collect(DISTINCT p.name) AS permissions
-     OPTIONAL MATCH (u)-[:WORKS_AT]->(s:Store)
-     RETURN r.name AS role, permissions, collect(DISTINCT s.id) AS storeIds,
-            collect(DISTINCT {id: s.id, name: s.name}) AS stores
+     OPTIONAL MATCH (u)-[:WORKS_AT]->(workStore:Store)
+     WITH u, r, permissions, collect(DISTINCT workStore.id) AS workStoreIds
+     OPTIONAL MATCH (u)-[:OWNS]->(ownedStore:Store)
+     RETURN r.name AS role, permissions, workStoreIds,
+            collect(DISTINCT ownedStore.id) AS ownedStoreIds
      LIMIT 1`,
     { userId: String(userId) },
   );
@@ -151,8 +154,9 @@ export async function getAccess(userId) {
   return {
     role: row.role,
     permissions: [...row.permissions].sort(),
-    storeIds: row.storeIds,
-    stores: row.stores.filter(s => s.id),
+    workStoreIds: row.workStoreIds.filter(Boolean),
+    ownedStoreIds: row.ownedStoreIds.filter(Boolean),
+    storeIds: row.role === 'OWNER' ? row.ownedStoreIds.filter(Boolean) : row.workStoreIds.filter(Boolean),
   };
 }
 
@@ -195,6 +199,90 @@ export async function removeStore(userId, storeId) {
     { userId: String(userId), storeId: String(storeId) },
   );
   return row?.store ?? null;
+}
+
+// Ownership and role changes are one Neo4j write. The caller mirrors the role
+// in Mongo, revokes sessions, and emits the audit event after this commits.
+export async function setStoreOwner(userId, storeId) {
+  assertReady();
+  const [row] = await writeQuery(
+    `MATCH (u:User {id: $userId}) MATCH (s:Store {id: $storeId})
+     MATCH (ownerRole:Role {name: 'OWNER'})
+     OPTIONAL MATCH (previousOwner:User)-[oldOwner:OWNS]->(s)
+     WITH u, s, ownerRole, collect(DISTINCT previousOwner.id) AS previousOwnerIds,
+          collect(DISTINCT oldOwner) AS previousOwnerEdges
+     FOREACH (edge IN previousOwnerEdges | DELETE edge)
+     WITH u, s, ownerRole, previousOwnerIds
+     OPTIONAL MATCH (u)-[oldRole:HAS_ROLE]->()
+     DELETE oldRole
+     WITH u, s, ownerRole, previousOwnerIds
+     MERGE (u)-[:OWNS]->(s)
+     MERGE (u)-[:HAS_ROLE]->(ownerRole)
+     RETURN previousOwnerIds`,
+    { userId: String(userId), storeId: String(storeId) },
+  );
+  if (!row) throw new DomainError('El usuario o la sucursal no existen en el grafo de roles.', 'ROLE_GRAPH_NODE_NOT_FOUND', { userId: String(userId), storeId: String(storeId) });
+  return row.previousOwnerIds.filter(Boolean);
+}
+
+// Role and WORKS_AT are committed together after the resolver validates the
+// actor's store scope and any cross-store impact of the global user role.
+export async function assignStoreStaffRole(userId, storeId, roleName) {
+  assertReady();
+  if (!['STAFF', 'DELIVERY', 'MANAGER'].includes(roleName)) {
+    throw new DomainError(`El rol "${roleName}" no se puede asignar como personal de sucursal.`, 'UNKNOWN_ROLE', { role: String(roleName) });
+  }
+  const [row] = await writeQuery(
+    `MATCH (u:User {id: $userId}) MATCH (s:Store {id: $storeId})
+     MATCH (role:Role {name: $role})
+     OPTIONAL MATCH (u)-[old:HAS_ROLE]->(previous:Role)
+     WITH u, s, role, collect(DISTINCT previous.name)[0] AS previousRole
+     OPTIONAL MATCH (u)-[oldRole:HAS_ROLE]->()
+     DELETE oldRole
+     WITH u, s, role, previousRole
+     MERGE (u)-[:HAS_ROLE]->(role)
+     MERGE (u)-[:WORKS_AT]->(s)
+     RETURN previousRole, s.name AS store`,
+    { userId: String(userId), storeId: String(storeId), role: roleName },
+  );
+  if (!row) throw new DomainError('El usuario o la sucursal no existen en el grafo de roles.', 'ROLE_GRAPH_NODE_NOT_FOUND', { userId: String(userId), storeId: String(storeId) });
+  return row;
+}
+
+export async function listStoreStaff(storeId, { limit = 20, offset = 0 } = {}) {
+  assertReady();
+  return readQuery(
+    `MATCH (u:User)-[:WORKS_AT]->(:Store {id: $storeId})
+     MATCH (u)-[:HAS_ROLE]->(r:Role)
+     WHERE r.name IN $roles
+     RETURN u.id AS userId, r.name AS role
+     ORDER BY toLower(coalesce(u.name, '')), u.id
+     SKIP toInteger($offset) LIMIT toInteger($limit)`,
+    { storeId: String(storeId), roles: ['STAFF', 'DELIVERY', 'MANAGER'], offset, limit },
+  );
+}
+
+export async function removeStoreStaff(userId, storeId) {
+  assertReady();
+  const [row] = await writeQuery(
+    `MATCH (u:User {id: $userId})-[worksAt:WORKS_AT]->(s:Store {id: $storeId})
+     MATCH (u)-[:HAS_ROLE]->(currentRole:Role)
+     WHERE currentRole.name IN $staffRoles
+     OPTIONAL MATCH (u)-[:WORKS_AT]->(otherStore:Store)
+     WHERE otherStore.id <> $storeId
+     WITH u, worksAt, s, collect(DISTINCT otherStore.id) AS remainingStoreIds
+     DELETE worksAt
+     WITH u, s, remainingStoreIds
+     OPTIONAL MATCH (u)-[roleEdge:HAS_ROLE]->(role:Role)
+     WITH u, s, remainingStoreIds, collect(DISTINCT role.name)[0] AS previousRole,
+          collect(DISTINCT roleEdge) AS roleEdges
+     FOREACH (edge IN CASE WHEN size(remainingStoreIds) = 0 THEN roleEdges ELSE [] END | DELETE edge)
+     FOREACH (x IN CASE WHEN size(remainingStoreIds) = 0 THEN [1] ELSE [] END |
+       MERGE (customer:Role {name: 'CUSTOMER'}) MERGE (u)-[:HAS_ROLE]->(customer))
+     RETURN s.name AS store, previousRole, remainingStoreIds`,
+    { userId: String(userId), storeId: String(storeId), staffRoles: ['STAFF', 'DELIVERY', 'MANAGER'] },
+  );
+  return row ?? null;
 }
 
 export async function listRoles() {

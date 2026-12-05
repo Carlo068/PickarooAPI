@@ -5,7 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildEventMessage, scrubMetadata, scrubText, isSensitiveKey, REDACTED } from '../../src/infrastructure/events.js';
 import {
-  loginFailedEvent, loginSuccessEvent, userRegisteredEvent, roleChangedEvent, MAX_EMAIL_LENGTH,
+  loginFailedEvent, loginSuccessEvent, userRegisteredEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH,
 } from '../../src/infrastructure/security-events.js';
 import { hashPassword } from '../../src/infrastructure/passwords.js';
 
@@ -154,6 +154,15 @@ describe('los cuatro eventos de seguridad', () => {
     for (const secret of [PASSWORD, JWT, REFRESH, HASH]) assert.ok(!json.includes(secret));
     assert.deepEqual(msg.metadata, { email: 'ana@demo.mx', jti: 'ok', extra: {} });
     assert.equal(msg.reason, `falló con ${REDACTED}`);
+  });
+
+  test('STORE_OWNER_CHANGED: identifica la sucursal y los propietarios afectados sin filtrar credenciales', () => {
+    const event = storeOwnerChangedEvent({ storeId: 'store-1', storeName: 'Centro', userId: 'owner-2', previousOwnerIds: ['owner-1'] });
+    const message = buildEventMessage(event, { ...ctx, currentUser: { id: 'admin-1', role: 'ADMIN' } });
+    assert.equal(message.type, 'STORE_OWNER_CHANGED');
+    assert.equal(message.targetType, 'Store');
+    assert.equal(message.targetId, 'store-1');
+    assert.deepEqual(message.metadata, { storeId: 'store-1', store: 'Centro', userId: 'owner-2', previousOwnerIds: ['owner-1'] });
   });
 });
 
