@@ -14,7 +14,10 @@ import { Package } from './package.js';
 import { Store } from './store.js';
 import { Order } from './order.js';
 import { ShoppingList } from './shopping-list.js';
+import { CommercialCollection } from './commercial-collection.js';
+import { Portfolio } from './portfolio.js';
+import { HomeBanner } from './home-banner.js';
 
-export { User, Category, Product, Package, Store, Order, ShoppingList };
+export { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner };
 
-export const models = [User, Category, Product, Package, Store, Order, ShoppingList];
+export const models = [User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner];

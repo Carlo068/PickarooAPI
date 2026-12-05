@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isInWindow, validateBannerTarget, validateWindow, sortByOrder } from '../../src/domain/promotion-content.js';
+
+test('promotion window includes its start and excludes its end', () => {
+  const now = new Date('2026-12-04T12:00:00Z');
+  assert.equal(isInWindow({ isActive: true, startsAt: now, endsAt: new Date(now.getTime() + 1) }, now), true);
+  assert.equal(isInWindow({ isActive: true, startsAt: new Date(now.getTime() - 1), endsAt: now }, now), false);
+  assert.equal(isInWindow({ isActive: false }, now), false);
+});
+
+test('banner target requires exactly one internal destination', () => {
+  assert.doesNotThrow(() => validateBannerTarget({ productId: 'p1', collectionId: null }));
+  assert.doesNotThrow(() => validateBannerTarget({ productId: null, collectionId: 'c1' }));
+  assert.throws(() => validateBannerTarget({ productId: null, collectionId: null }), { code: 'INVALID_BANNER_DESTINATION' });
+  assert.throws(() => validateBannerTarget({ productId: 'p1', collectionId: 'c1' }), { code: 'INVALID_BANNER_DESTINATION' });
+});
+
+test('promotion end must follow its start', () => {
+  assert.doesNotThrow(() => validateWindow('2026-12-04T00:00:00Z', '2026-12-05T00:00:00Z'));
+  assert.throws(() => validateWindow('2026-12-05T00:00:00Z', '2026-12-04T00:00:00Z'), { code: 'INVALID_PROMOTION_WINDOW' });
+});
+
+test('promotion ordering is deterministic for tied positions', () => {
+  const items = [{ _id: 'b', sortOrder: 1 }, { _id: 'a', sortOrder: 1 }, { _id: 'c', sortOrder: 0 }];
+  assert.deepEqual(sortByOrder(items).map(item => item._id), ['c', 'a', 'b']);
+});
