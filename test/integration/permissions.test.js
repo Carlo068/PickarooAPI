@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ok, forbidden, tokenOf, login, uid, today, newCustomer, newUser, newProduct, seedStore, createOrder, moveOrder, UPDATE_STATUS, ADDRESS,
+  ok, fails, forbidden, tokenOf, login, uid, today, newCustomer, newUser, newProduct, seedStore, createOrder, moveOrder, UPDATE_STATUS, ADDRESS,
   newDriver, acceptDelivery, ACCEPT_DELIVERY,
 } from './client.js';
 
@@ -54,6 +54,59 @@ test('stores:manage: a manager cannot create a store, an admin can', async () =>
   const { createStore } = await ok(CREATE, { input: { name, address: ADDRESS } }, await tokenOf('ADMIN'));
   assert.equal(createStore.name, name);
   assert.equal(createStore.isActive, true);
+});
+
+test('owner scope: ADMIN assigns one owner; owner manages only their stores and staff', async () => {
+  const admin = await tokenOf('ADMIN');
+  const store = (await ok('mutation($input: StoreInput!) { createStore(input: $input) { id name } }', {
+    input: { name: `Sucursal OWNER IT ${uid()}`, address: ADDRESS },
+  }, admin)).createStore;
+  const outsideStore = (await ok('mutation($input: StoreInput!) { createStore(input: $input) { id name } }', {
+    input: { name: `Sucursal externa IT ${uid()}`, address: ADDRESS },
+  }, admin)).createStore;
+  const owner = await newUser('CUSTOMER');
+  const ownerBefore = await login(owner.email, owner.password);
+
+  const { assignStoreOwner } = await ok('mutation($s: ID!, $u: ID!) { assignStoreOwner(storeId: $s, userId: $u) { role stores { id } } }', {
+    s: store.id, u: owner.id,
+  }, admin);
+  assert.equal(assignStoreOwner.role, 'OWNER');
+  assert.deepEqual(assignStoreOwner.stores.map(s => s.id), [store.id]);
+  await fails('UNAUTHENTICATED', '{ me { id } }', {}, ownerBefore.token);
+
+  const ownerSession = await login(owner.email, owner.password);
+  assert.equal(ownerSession.access.role, 'OWNER');
+  assert.deepEqual(ownerSession.access.stores.map(s => s.id), [store.id]);
+  const storeList = await ok('{ stores(activeOnly: false) { id } }', {}, ownerSession.token);
+  assert.deepEqual(storeList.stores.map(s => s.id), [store.id]);
+
+  const staff = await newUser('CUSTOMER');
+  const assigned = await ok('mutation($u: ID!, $s: ID!, $r: UserRole!) { assignStoreStaffRole(userId: $u, storeId: $s, role: $r) { role stores { id } } }', {
+    u: staff.id, s: store.id, r: 'MANAGER',
+  }, ownerSession.token);
+  assert.equal(assigned.assignStoreStaffRole.role, 'MANAGER');
+  const { storeStaff } = await ok('query($s: ID!) { storeStaff(storeId: $s) { id role } }', { s: store.id }, ownerSession.token);
+  assert.equal(storeStaff.find(user => user.id === staff.id)?.role, 'MANAGER');
+
+  await forbidden('STORE_NOT_ASSIGNED', 'mutation($id: ID!, $input: StoreUpdateInput!) { updateStore(id: $id, input: $input) { id } }', {
+    id: outsideStore.id, input: { phone: '6140000000' },
+  }, ownerSession.token);
+  await forbidden('STORE_NOT_ASSIGNED', 'query($s: ID!) { storeStaff(storeId: $s) { id } }', { s: outsideStore.id }, ownerSession.token);
+  assert.equal((await ok('query($id: ID!) { store(id: $id) { id } }', { id: outsideStore.id }, ownerSession.token)).store, null);
+
+  const removed = await ok('mutation($u: ID!, $s: ID!) { removeStoreStaff(userId: $u, storeId: $s) { role stores { id } } }', {
+    u: staff.id, s: store.id,
+  }, ownerSession.token);
+  assert.equal(removed.removeStoreStaff.role, 'CUSTOMER');
+  const { storeStaff: emptyStaff } = await ok('query($s: ID!) { storeStaff(storeId: $s) { id } }', { s: store.id }, ownerSession.token);
+  assert.deepEqual(emptyStaff, []);
+
+  const replacementOwner = await newUser('CUSTOMER');
+  await ok('mutation($s: ID!, $u: ID!) { assignStoreOwner(storeId: $s, userId: $u) { role } }', {
+    s: store.id, u: replacementOwner.id,
+  }, admin);
+  assert.equal((await login(owner.email, owner.password)).access.role, 'CUSTOMER');
+  assert.equal((await login(replacementOwner.email, replacementOwner.password)).access.role, 'OWNER');
 });
 
 test('audit:view: a manager cannot read the audit log, an admin can', async () => {

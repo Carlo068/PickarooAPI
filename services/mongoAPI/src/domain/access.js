@@ -8,7 +8,7 @@
 //   { id, role, permissions: [..], storeIds: [..] }
 // ============================================================
 
-export const ROLES = ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'ADMIN'];
+export const ROLES = ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'OWNER', 'ADMIN'];
 export const DEFAULT_ROLE = 'CUSTOMER';
 
 export const PERMISSIONS = {
@@ -19,6 +19,7 @@ export const PERMISSIONS = {
   REPORTS_VIEW: 'reports:view',
   STORES_MANAGE: 'stores:manage',
   USERS_MANAGE: 'users:manage',
+  STAFF_MANAGE: 'staff:manage',
   AUDIT_VIEW: 'audit:view',
   ALL_STORES: 'scope:all_stores',
 };
@@ -32,6 +33,7 @@ export const PERMISSION_CATALOG = [
   { name: P.REPORTS_VIEW, description: 'Consultar los reportes de ventas y demanda de sus sucursales.' },
   { name: P.STORES_MANAGE, description: 'Crear y editar sucursales.' },
   { name: P.USERS_MANAGE, description: 'Ver usuarios, asignar roles y sucursales.' },
+  { name: P.STAFF_MANAGE, description: 'Administrar el personal de las sucursales propias.' },
   { name: P.AUDIT_VIEW, description: 'Consultar la bitácora de auditoría.' },
   { name: P.ALL_STORES, description: 'Actuar sobre todas las sucursales (sin asignación por sucursal).' },
 ];
@@ -43,7 +45,8 @@ export const ROLE_CATALOG = [
   { name: 'STAFF', description: 'Empleado de mostrador de una sucursal.', inherits: ['CUSTOMER'], permissions: [P.ORDERS_PREPARE, P.STOCK_MANAGE] },
   { name: 'DELIVERY', description: 'Repartidor de una sucursal.', inherits: ['CUSTOMER'], permissions: [P.ORDERS_DELIVER] },
   { name: 'MANAGER', description: 'Gerente: personal de sucursal más catálogo y reportes.', inherits: ['STAFF'], permissions: [P.CATALOG_MANAGE, P.REPORTS_VIEW] },
-  { name: 'ADMIN', description: 'Dueño / sistemas: todo, en todas las sucursales.', inherits: ['MANAGER'], permissions: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES] },
+  { name: 'OWNER', description: 'Dueño: administra sus sucursales y su personal.', inherits: ['MANAGER'], permissions: [P.STAFF_MANAGE] },
+  { name: 'ADMIN', description: 'Administrador del sistema: todo, en todas las sucursales.', inherits: ['OWNER'], permissions: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES] },
 ];
 
 // Menú de navegación para el cliente web. Un rol ve un elemento si lo tiene
@@ -58,6 +61,8 @@ export const MENU_CATALOG = [
   { id: 'sucursal', title: 'Sucursal', order: 2, roles: ['STAFF'], children: [
     { id: 'pedidos-sucursal', title: 'Pedidos de la sucursal', order: 1, path: '/sucursal/pedidos', roles: ['STAFF'] },
     { id: 'inventario', title: 'Inventario', order: 2, path: '/sucursal/inventario', roles: ['STAFF'] },
+    { id: 'sucursales-owner', title: 'Sucursales', order: 3, path: '/sucursal/sucursales', roles: ['OWNER'] },
+    { id: 'personal', title: 'Mi personal', order: 4, path: '/sucursal/personal', roles: ['OWNER'] },
   ] },
   { id: 'reparto', title: 'Reparto', order: 3, roles: ['DELIVERY', 'ADMIN'], children: [
     { id: 'entregas', title: 'Entregas', order: 1, path: '/reparto/entregas', roles: ['DELIVERY', 'ADMIN'] },
@@ -83,6 +88,8 @@ export const ROUTE_CATALOG = [
   { path: '/mis-listas', roles: ['CUSTOMER'] },
   { path: '/sucursal/pedidos', roles: ['STAFF'] },
   { path: '/sucursal/inventario', roles: ['STAFF'] },
+  { path: '/sucursal/sucursales', roles: ['OWNER'] },
+  { path: '/sucursal/personal', roles: ['OWNER'] },
   { path: '/reparto/entregas', roles: ['DELIVERY', 'ADMIN'] },
   { path: '/admin/catalogo', roles: ['MANAGER'] },
   { path: '/admin/reportes', roles: ['MANAGER'] },
@@ -101,7 +108,21 @@ export const hasPermission = (access, permission) => Boolean(access?.permissions
 // ¿La sucursal está dentro de lo que este usuario puede operar?
 export function inStoreScope(access, storeId) {
   if (hasPermission(access, P.ALL_STORES)) return true;
+  if (access?.role === 'OWNER') return storeId != null && (access?.ownedStoreIds ?? []).includes(String(storeId));
   return storeId != null && (access?.storeIds ?? []).includes(String(storeId));
+}
+
+export function storeStaffDenial(access, storeId) {
+  if (!hasPermission(access, P.STAFF_MANAGE)) return { reason: 'PERMISSION_REQUIRED', permission: P.STAFF_MANAGE };
+  if (!inStoreScope(access, storeId)) return { reason: 'STORE_NOT_ASSIGNED', storeId: storeId == null ? null : String(storeId) };
+  return null;
+}
+
+export function storeManagementDenial(access, storeId) {
+  if (hasPermission(access, P.STORES_MANAGE)) return null;
+  if (access?.role === 'OWNER' && inStoreScope(access, storeId)) return null;
+  if (access?.role === 'OWNER') return { reason: 'STORE_NOT_ASSIGNED', storeId: storeId == null ? null : String(storeId) };
+  return { reason: 'PERMISSION_REQUIRED', permission: P.STORES_MANAGE };
 }
 
 // ------------------------------------------------------------

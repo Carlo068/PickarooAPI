@@ -448,6 +448,21 @@ type Mutation {
   """
   assignUserToStore(userId: ID!, storeId: ID!): Access!
   removeUserFromStore(userId: ID!, storeId: ID!): Access!
+
+  """
+  Asigna el propietario de una sucursal (stores:manage y users:manage); reemplaza al anterior y revoca las sesiones afectadas.
+  """
+  assignStoreOwner(storeId: ID!, userId: ID!): Access!
+
+  """
+  Asigna un rol de personal en una sucursal propia; el rol es global para la cuenta y revoca sus sesiones.
+  """
+  assignStoreStaffRole(userId: ID!, storeId: ID!, role: UserRole!): Access!
+
+  """
+  Retira a un miembro del personal de una sucursal propia y revoca sus sesiones.
+  """
+  removeStoreStaff(userId: ID!, storeId: ID!): Access!
   createUser(input: CreateUserInput!): User!
   addUserAddress(userId: ID!, address: AddressInput!): User!
   setDefaultAddress(userId: ID!, addressId: ID!): User!
@@ -837,6 +852,11 @@ type Query {
 
   """Acceso de cualquier usuario según Neo4j (users:manage)."""
   userAccess(userId: ID!): Access
+
+  """
+  Personal de una sucursal dentro del alcance del usuario; requiere staff:manage.
+  """
+  storeStaff(storeId: ID!, limit: Int = 20, offset: Int = 0): [User!]!
   categories: [Category!]!
   category(id: ID!): Category
 
@@ -1074,12 +1094,13 @@ type User {
 }
 
 """
-Roles del grafo RBAC (Neo4j). Jerarquía: ADMIN → MANAGER → STAFF → CUSTOMER; DELIVERY → CUSTOMER.
+Roles del grafo RBAC (Neo4j). Jerarquía: ADMIN → OWNER → MANAGER → STAFF → CUSTOMER; DELIVERY → CUSTOMER.
 """
 enum UserRole {
   CUSTOMER
   STAFF
   DELIVERY
   MANAGER
+  OWNER
   ADMIN
 }

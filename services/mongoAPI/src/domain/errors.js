@@ -161,6 +161,7 @@ export const FORBIDDEN_REASONS = {
   STORE_NOT_ASSIGNED: 'La sucursal `storeId` no está asignada al usuario.',
   OWN_ORDERS_ONLY: 'Solo se pueden consultar las órdenes propias.',
   CANNOT_CHANGE_OWN_ROLE: 'Un usuario no puede cambiar su propio rol.',
+  OWNER_CANNOT_BE_STORE_STAFF: 'Una cuenta propietaria no se puede administrar como personal de sucursal.',
   NOT_ASSIGNED_DRIVER: 'La orden a domicilio tiene otro repartidor asignado: solo él (o ADMIN) la recoge y la entrega, y solo él reporta su ubicación; liberarla pueden él, el personal de mostrador de la sucursal (orders:prepare) o ADMIN.',
   NO_DRIVER_ASSIGNED: 'La orden a domicilio no tiene repartidor asignado: primero hay que aceptarla (acceptDelivery). Al reintentar releaseDelivery significa que ya se liberó.',
   OWN_ORDER: 'Un repartidor no puede aceptar el reparto de una orden suya.',

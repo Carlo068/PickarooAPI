@@ -60,7 +60,7 @@ import { createAuthContext, createAuthResolvers, requireAuth, requirePermission,
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
   acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial,
-  storeItemDenial, managesStoreItems, seesStoreItems, categoryDenial, reportStoreScope,
+  storeItemDenial, managesStoreItems, seesStoreItems, categoryDenial, reportStoreScope, storeManagementDenial,
 } from './domain/access.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -967,8 +967,17 @@ const resolvers = {
     packages: async (_, { storeId, activeOnly }, ctx) => listPackages(await listingFilter(ctx, storeId, activeOnly)),
     package: async (_, { id }, ctx) => visibleItem(ctx, await Package.findById(id).exec()),
 
-    stores: (_, { activeOnly }) => Store.find(activeOnly ? { isActive: true } : {}).sort({ name: 1 }).exec(),
-    store: (_, { id }) => Store.findById(id).exec(),
+    stores: (_, { activeOnly }, ctx) => {
+      const filter = activeOnly ? { isActive: true } : {};
+      const me = ctx.currentUser;
+      if (me?.role === 'OWNER') filter._id = { $in: (me.ownedStoreIds ?? []).map(oid) };
+      return Store.find(filter).sort({ name: 1 }).exec();
+    },
+    store: async (_, { id }, ctx) => {
+      const me = ctx.currentUser;
+      if (me?.role === 'OWNER' && !(me.ownedStoreIds ?? []).some(storeId => String(storeId) === String(id))) return null;
+      return Store.findById(id).exec();
+    },
 
     storefrontContent: async (_, { storeId }) => {
       const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).select('isActive') : null;
@@ -1522,7 +1531,9 @@ const resolvers = {
       return store;
     },
     updateStore: async (_, { id, input }, ctx) => {
-      requirePermission(ctx, PERMISSIONS.STORES_MANAGE);
+      const me = requireAuth(ctx);
+      const denial = storeManagementDenial(me, id);
+      if (denial) deny(denial);
       const before = await Store.findById(id);
       if (!before) throw notFound('STORE', id);
       const changes = diff(before.toObject(), input);

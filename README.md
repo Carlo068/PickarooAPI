@@ -136,7 +136,7 @@ El cliente puede solicitar los campos que necesita, incluyendo relaciones como l
 - `ItemType`: `PRODUCT` y `PACKAGE`; indica qué referencia una partida. Se calcula, no se guarda.
 - `Unit`: `UNIDAD`, `KG` y `LITRO`.
 - `OrderMode`: `PICKUP` y `DELIVERY`.
-- `UserRole`: `CUSTOMER`, `STAFF`, `DELIVERY`, `MANAGER` y `ADMIN`.
+- `UserRole`: `CUSTOMER`, `STAFF`, `DELIVERY`, `MANAGER`, `OWNER` y `ADMIN`.
 - `OrderStatus`: estados del ciclo de vida del pedido.
 
 Los importes se exponen como `Float` en **pesos mexicanos**, no como centavos enteros. Las cantidades de carrito, paquete y stock son enteros; por ejemplo, `quantity: 2` de un producto con `unit: KG` representa dos kilogramos. El contrato actual no admite `quantity: 0.5`.
@@ -303,16 +303,18 @@ El modelo completo (restricciones, rutas, menú y el script `init-rbac.cql`) est
 | `STAFF` | CUSTOMER | Empleado de mostrador | `orders:prepare`, `stock:manage` (en sus sucursales) |
 | `DELIVERY` | CUSTOMER | Repartidor | `orders:deliver` |
 | `MANAGER` | STAFF | Gerente de sucursal | `catalog:manage`, `reports:view` (en sus sucursales) |
-| `ADMIN` | MANAGER | Dueño / sistemas | `orders:deliver`, `stores:manage`, `users:manage`, `audit:view`, `scope:all_stores` |
+| `OWNER` | MANAGER | Propietario de sucursal | `staff:manage` (personal y sucursales propias) |
+| `ADMIN` | OWNER | Administrador del sistema | `orders:deliver`, `stores:manage`, `users:manage`, `audit:view`, `scope:all_stores` |
 
 Los permisos efectivos son los del rol más los de todos los roles que hereda (`[:INHERITS*0..]`). Los `id` de `User` y `Store` en Neo4j son los `_id` de MongoDB.
 
 - **Fuente de verdad:** Neo4j. `users.role` en MongoDB es un espejo: se actualiza con `assignRole` y se corrige solo en el login si difiere.
 - **Catálogo:** roles, permisos, herencia, rutas y menú se definen en `domain/access.js` y se crean/actualizan en Neo4j en cada arranque (y al reconectar).
 - **Auto-reparación:** un usuario que aún no está en el grafo se crea en su primer login con el rol espejo de MongoDB.
-- **Alcance por sucursal:** el personal (`STAFF`, `DELIVERY`, `MANAGER`) solo ve y mueve órdenes de las sucursales con `WORKS_AT` (el repartidor, además, solo las disponibles para aceptar y las asignadas a él; ver sección 6, "Reparto"); `scope:all_stores` (ADMIN) ve todas. Lo mismo vale para el catálogo y el inventario: `catalog:manage` (alta y edición de productos y paquetes, descuentos, activar/desactivar) y `stock:manage` (`setProductStock`) solo aplican a artículos de una sucursal del alcance, y los reportes solo cubren esas sucursales. Fuera del alcance: `FORBIDDEN` con `reason: STORE_NOT_ASSIGNED` y `storeId`. La regla es `storeItemDenial` en `domain/access.js` (reportes: `reportStoreScope`).
+- **Alcance por sucursal:** el personal (`STAFF`, `DELIVERY`, `MANAGER`) opera en sucursales con `WORKS_AT`; `OWNER` opera solo en sucursales con `OWNS`, y `scope:all_stores` (ADMIN) cubre todas. Lo mismo vale para catálogo, inventario y reportes. Fuera del alcance: `FORBIDDEN` con `reason: STORE_NOT_ASSIGNED` y `storeId`. La regla es `storeItemDenial` en `domain/access.js` (reportes: `reportStoreScope`).
+- **Propiedad y personal:** ADMIN asigna al propietario con `assignStoreOwner`; `OWNS` es exclusiva por sucursal y transferirla revoca las sesiones de los propietarios afectados. OWNER puede editar sus sucursales, consultar `storeStaff` y asignar o retirar personal con `staff:manage`. El rol sigue siendo global por cuenta. OWNER no puede cambiar asignaciones fuera de su alcance ni administrar otra cuenta OWNER como personal. Al retirar a alguien de su última sucursal, su rol vuelve a CUSTOMER. OWNER no obtiene `users:manage`, `stores:manage` ni `scope:all_stores`.
 - **Categorías globales:** las comparten todas las sucursales, así que crearlas exige `catalog:manage` **y** `scope:all_stores` (solo ADMIN). A un MANAGER le falta el segundo: `FORBIDDEN`, `reason: PERMISSION_REQUIRED`, `permission: scope:all_stores`.
-- **Cambios de acceso inmediatos:** `assignRole`, `assignUserToStore` y `removeUserFromStore` revocan todas las sesiones del usuario (`user:<id>:sessions`) y todos sus refresh tokens (`user:<id>:refresh-families`); al volver a entrar recibe los permisos nuevos. Si Redis no está listo, la operación responde `SERVICE_UNAVAILABLE` (`service: SESSIONS`) **antes** de cambiar nada en Neo4j o MongoDB. Si Redis falla después de aplicar el cambio (entre el cambio y la revocación), la respuesta también es `SERVICE_UNAVAILABLE` (`SESSIONS`), pero el cambio queda hecho y registrado (`ROLE_CHANGED` o `STORE_ASSIGNMENT_CHANGED` se emiten antes de revocar): las sesiones abiertas conservan los permisos anteriores hasta vencer (`JWT_TTL_SECONDS`, una hora), y sus refresh tokens siguen vivos, pero el siguiente canje ya relee el acceso nuevo de Neo4j, así que no revive los permisos anteriores. Para terminar la revocación se repite la operación cuando Redis vuelva (`assignRole` y `assignUserToStore` se pueden repetir; `removeUserFromStore` responde `USER_NOT_ASSIGNED_TO_STORE`, así que en ese caso se usa `assignRole` con el mismo rol).
+- **Cambios de acceso inmediatos:** `assignRole`, `assignUserToStore`, `removeUserFromStore`, `assignStoreOwner`, `assignStoreStaffRole` y `removeStoreStaff` revocan las sesiones y refresh tokens de las cuentas afectadas. Si Redis no está listo, las mutaciones rechazan antes de cambiar Neo4j o MongoDB. Si Redis falla tras aplicar el cambio, las sesiones abiertas podrían conservar el acceso anterior hasta vencer; el siguiente refresh lee el acceso nuevo de Neo4j.
 - **Neo4j caído:** el login funciona con permisos vacíos (`access.degraded = true`) y se registra `RBAC_UNAVAILABLE`. Nadie gana privilegios sin el grafo; los clientes compran normalmente. `refreshToken`, en cambio, responde `SERVICE_UNAVAILABLE` (`service: RBAC`) sin gastar el token, para que la sesión renovada no quede sin permisos.
 
 Reglas de órdenes (`canChangeOrderStatus`):
@@ -361,7 +363,8 @@ Control de acceso basado en roles y navegación dinámica: el rol decide a qué 
 (:MenuNode) -[:HAS_CHILD]-> (:MenuNode)             submenús
 (:MenuNode) -[:NAVIGATES_TO]-> (:Route)             acción del clic
 (:Role) -[:HAS_PERMISSION]-> (:Permission {name})   permisos de operación (orders:prepare, ...)
-(:User) -[:WORKS_AT]-> (:Store {id})                alcance por sucursal
+(:User) -[:WORKS_AT]-> (:Store {id})                asignación de personal
+(:User) -[:OWNS]-> (:Store {id})                    alcance del OWNER
 ```
 
 `User` y `Store` usan los `_id` de MongoDB; la API crea el `User` en su primer login (o en el seed) y le da su rol con `HAS_ROLE`. El tipo GraphQL sigue llamándose `MenuItem` (contrato de los clientes); en Neo4j la etiqueta es `MenuNode`.
@@ -381,7 +384,8 @@ Además `unique_permission_name` (`Permission.name`) y `unique_store_id` (`Store
 
 | Nivel | Rol | `INHERITS` → |
 |---|---|---|
-| 4 | `ADMIN` | `MANAGER` |
+| 5 | `ADMIN` | `OWNER` |
+| 4 | `OWNER` | `MANAGER` |
 | 3 | `MANAGER` | `STAFF` |
 | 2 | `STAFF` | `CUSTOMER` |
 | 2 | `DELIVERY` | `CUSTOMER` |
@@ -392,8 +396,9 @@ Además `unique_permission_name` (`Permission.name`) y `unique_store_id` (`Store
 | Ruta | Rol más bajo (`CAN_ACCESS`) | Entran también |
 |---|---|---|
 | `/catalogo`, `/carrito`, `/mis-pedidos`, `/mis-listas` | `CUSTOMER` | todos |
-| `/sucursal/pedidos`, `/sucursal/inventario` | `STAFF` | `MANAGER`, `ADMIN` |
-| `/admin/catalogo`, `/admin/reportes` | `MANAGER` | `ADMIN` |
+| `/sucursal/pedidos`, `/sucursal/inventario` | `STAFF` | `MANAGER`, `OWNER`, `ADMIN` |
+| `/sucursal/sucursales`, `/sucursal/personal` | `OWNER` | `ADMIN` |
+| `/admin/catalogo`, `/admin/reportes` | `MANAGER` | `OWNER`, `ADMIN` |
 | `/admin/sucursales`, `/admin/usuarios`, `/admin/auditoria` | `ADMIN` | — |
 | `/reparto/entregas` | `DELIVERY` y `ADMIN` | — (`ADMIN` no hereda de `DELIVERY`, por eso lleva su propia arista) |
 
@@ -1458,7 +1463,7 @@ Aspectos relevantes al continuar el desarrollo:
 - La autenticación es JWT + sesión en Redis, con refresh tokens rotativos de un solo uso. No hay limitación de intentos de `login` ni de `refreshToken`, recuperación ni cambio de contraseña, ni una operación para desactivar usuarios. Los intentos fallidos sí quedan en la bitácora (`LOGIN_FAILED`).
 - Detrás de Render la IP que queda en la bitácora sale de `X-Forwarded-For`, y un cliente puede falsificar su primera entrada; no es una IP de confianza para investigaciones.
 - Los roles viven en Neo4j; MongoDB guarda un espejo. Si se edita el grafo a mano (sin `assignRole`), el cambio aplica en el siguiente login del usuario, no en sus sesiones abiertas.
-- Cada sucursal es un negocio con su propio catálogo y stock; todavía no hay un rol de dueño de sucursal (OWNER) ni una relación `OWNS`: el alcance del personal sale solo de `WORKS_AT`.
+- Cada sucursal es un negocio con su propio catálogo y stock. OWNER y `OWNS` permiten administrar el alcance propio; los roles de personal siguen siendo globales por cuenta.
 - La bitácora es de "al menos una vez": si RabbitMQ no está disponible cuando mongoAPI publica, ese evento se pierde (no hay outbox). auditAPI no expone borrado ni edición de eventos.
 - Las contraseñas se guardan con `scrypt` y sal aleatoria (`scrypt$sal$hash`). Con el registro abierto (`createUser` sin sesión) cualquiera puede crear cuentas `CUSTOMER`.
 - Sin Redis nadie puede iniciar sesión ni usar un token existente (falla cerrado); el catálogo público sigue disponible.

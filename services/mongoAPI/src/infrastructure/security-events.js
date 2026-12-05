@@ -57,3 +57,12 @@ export function roleChangedEvent({ previous, role }) {
     reason: `Rol ${previous ?? '—'} → ${role}`, metadata: { from: previous, to: role },
   };
 }
+
+export function storeOwnerChangedEvent({ storeId, storeName, userId, previousOwnerIds = [] }) {
+  return {
+    type: 'STORE_OWNER_CHANGED', category: CATEGORIES.ADMIN,
+    targetType: 'Store', targetId: storeId,
+    reason: `Propietario de ${storeName} actualizado`,
+    metadata: { storeId: String(storeId), store: storeName, userId: String(userId), previousOwnerIds: previousOwnerIds.map(String) },
+  };
+}
