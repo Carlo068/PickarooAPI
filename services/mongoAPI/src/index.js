@@ -9,8 +9,9 @@ import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLScalarType, Kind, parse } from 'graphql';
 import mongoose from 'mongoose';
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
+import { isInWindow, validateWindow, validateBannerTarget, sortByOrder } from './domain/promotion-content.js';
 
-import { User, Category, Product, Package, Store, Order, ShoppingList, models } from './infrastructure/models/index.js';
+import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
 import {
   Product as ProductEntity,
@@ -108,6 +109,10 @@ const notFound = notFoundError; // (ENTITY, id) -> NOT_FOUND { entity, id }
 const oid = v => new mongoose.Types.ObjectId(String(v));
 const uniq = xs => [...new Set(xs.map(String))];
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+const inWindowFilter = now => ({ isActive: true, $and: [
+  { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
+  { $or: [{ endsAt: null }, { endsAt: { $gt: now } }] },
+] });
 
 // Una partida referencia un producto O un paquete.
 function itemRef({ productId, packageId }) {
@@ -216,6 +221,54 @@ function requireStoreItemPermission(ctx, permission, storeId) {
 async function requireCatalogStore(ctx, storeId) {
   requireStoreItemPermission(ctx, PERMISSIONS.CATALOG_MANAGE, storeId);
   if (!mongoose.isValidObjectId(storeId) || !(await Store.exists({ _id: oid(storeId) }))) throw notFound('STORE', storeId);
+}
+
+async function requirePromotionScope(ctx, storeId) {
+  const me = requirePermission(ctx, PERMISSIONS.CATALOG_MANAGE);
+  if (storeId == null) {
+    requirePermission(ctx, PERMISSIONS.ALL_STORES);
+    return me;
+  }
+  await requireCatalogStore(ctx, storeId);
+  return me;
+}
+
+async function assertPromotionWindow(input) {
+  validateWindow(input.startsAt, input.endsAt);
+  if (input.sortOrder != null && (!Number.isInteger(input.sortOrder) || input.sortOrder < 0)) throw new DomainError('El orden de presentación debe ser un entero no negativo.', 'INVALID_PROMOTION_ORDER');
+  if (input.rule === 'CATEGORY' && !input.categoryId) throw new DomainError('Selecciona una categoría para esta colección.', 'PROMOTION_CATEGORY_REQUIRED');
+  if (input.rule === 'CURATED' && !(input.productIds?.length)) throw new DomainError('Agrega al menos un producto a la colección.', 'PROMOTION_PRODUCTS_REQUIRED');
+  if ((input.productIds?.length ?? 0) > 100) throw new DomainError('Una colección admite hasta 100 productos seleccionados.', 'PROMOTION_PRODUCT_LIMIT');
+  if (new Set((input.productIds ?? []).map(String)).size !== (input.productIds ?? []).length) throw new DomainError('La colección repite productos.', 'PROMOTION_DUPLICATE_PRODUCT');
+  if (input.categoryId && !(await Category.exists({ _id: oid(input.categoryId) }))) throw notFound('CATEGORY', input.categoryId);
+  if (input.productIds?.length) {
+    const docs = await Product.find({ _id: { $in: input.productIds.map(oid) } }).select('_id storeId');
+    if (docs.length !== new Set(input.productIds.map(String)).size) throw notFound('PRODUCT', input.productIds.join(','));
+    if (input.storeId && docs.some(p => String(p.storeId) !== String(input.storeId))) throw new DomainError('Todos los productos deben pertenecer a la sucursal de la colección.', 'PROMOTION_STORE_MISMATCH');
+  }
+}
+
+async function assertCollectionReference(collectionId, storeId) {
+  const collection = await CommercialCollection.findById(collectionId);
+  if (!collection) throw notFound('COMMERCIAL_COLLECTION', collectionId);
+  if (collection.storeId && String(collection.storeId) !== String(storeId ?? '')) throw new DomainError('La colección pertenece a otra sucursal.', 'PROMOTION_STORE_MISMATCH');
+  return collection;
+}
+
+async function assertBannerReferences(input) {
+  validateBannerTarget(input);
+  validateWindow(input.startsAt, input.endsAt);
+  if (input.slot < 1 || input.slot > 5) throw new DomainError('El banner debe usar una posición del 1 al 5.', 'INVALID_BANNER_SLOT');
+  if (input.productId) {
+    if (!input.storeId) throw new DomainError('Un banner que apunta a un producto debe pertenecer a una sucursal.', 'PROMOTION_STORE_REQUIRED');
+    const product = await Product.findById(input.productId).select('storeId isActive');
+    if (!product || !product.isActive) throw new DomainError('El producto destino no existe o está inactivo.', 'INVALID_BANNER_DESTINATION');
+    if (input.storeId && String(product.storeId) !== String(input.storeId)) throw new DomainError('El producto destino pertenece a otra sucursal.', 'PROMOTION_STORE_MISMATCH');
+  }
+  if (input.collectionId) {
+    const collection = await assertCollectionReference(input.collectionId, input.storeId);
+    if (!collection.isActive) throw new DomainError('La colección destino está inactiva.', 'INVALID_BANNER_DESTINATION');
+  }
 }
 
 // Producto o paquete que se va a editar: primero el permiso, luego que exista
@@ -917,6 +970,83 @@ const resolvers = {
     stores: (_, { activeOnly }) => Store.find(activeOnly ? { isActive: true } : {}).sort({ name: 1 }).exec(),
     store: (_, { id }) => Store.findById(id).exec(),
 
+    storefrontContent: async (_, { storeId }) => {
+      const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).select('isActive') : null;
+      if (!store?.isActive) throw notFound('ACTIVE_STORE', storeId);
+      const now = new Date();
+      const [globalBanners, storeBanners, globalCollections, storeCollections, globalPortfolios, storePortfolios] = await Promise.all([
+        HomeBanner.find({ storeId: null, ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(), HomeBanner.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(),
+        CommercialCollection.find({ storeId: null, ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(), CommercialCollection.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
+        Portfolio.find({ storeId: null, ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(), Portfolio.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
+      ]);
+      const bannersBySlot = new Map(globalBanners.filter(b => isInWindow(b, now)).map(b => [b.slot, b]));
+      for (const b of storeBanners.filter(item => isInWindow(item, now))) bannersBySlot.set(b.slot, b);
+      const mergeBySlug = (globalItems, localItems) => {
+        const merged = new Map(globalItems.filter(item => isInWindow(item, now)).map(item => [item.slug, item]));
+        for (const item of localItems.filter(entry => isInWindow(entry, now))) merged.set(item.slug, item);
+        return sortByOrder([...merged.values()]);
+      };
+      const allCollections = mergeBySlug(globalCollections, storeCollections);
+      const collectionIds = new Set(allCollections.map(item => String(item._id)));
+      const allPortfolios = mergeBySlug(globalPortfolios, storePortfolios);
+      const portfolios = allPortfolios.filter(item => collectionIds.has(String(item.collectionId))).slice(0, 12);
+      const productTargetIds = [...bannersBySlot.values()].filter(item => item.productId).map(item => item.productId);
+      const availableProductTargets = new Set((productTargetIds.length ? await Product.find({ _id: { $in: productTargetIds }, storeId: oid(storeId), isActive: true, stock: { $gt: 0 } }).select('_id').lean() : []).map(item => String(item._id)));
+      const eligibleBanners = [];
+      for (const banner of bannersBySlot.values()) {
+        if (banner.collectionId && !collectionIds.has(String(banner.collectionId))) continue;
+        if (banner.productId && !availableProductTargets.has(String(banner.productId))) continue;
+        eligibleBanners.push(banner);
+      }
+      return { banners: eligibleBanners.sort((a, b) => a.slot - b.slot).slice(0, 5), collections: allCollections.slice(0, 12), portfolios };
+    },
+    commercialCollections: async (_, { storeId, activeOnly }, ctx) => {
+      await requirePromotionScope(ctx, storeId);
+      const scope = storeId == null ? { storeId: null } : { storeId: oid(storeId) };
+      const docs = await CommercialCollection.find({ ...scope, ...(activeOnly ? { isActive: true } : {}) }).sort({ sortOrder: 1, name: 1 }).limit(100).exec();
+      return docs;
+    },
+    portfolios: async (_, { storeId, activeOnly }, ctx) => {
+      await requirePromotionScope(ctx, storeId);
+      const scope = storeId == null ? { storeId: null } : { storeId: oid(storeId) };
+      return Portfolio.find({ ...scope, ...(activeOnly ? { isActive: true } : {}) }).sort({ sortOrder: 1, name: 1 }).limit(100).exec();
+    },
+    homeBanners: async (_, { storeId }, ctx) => {
+      await requirePromotionScope(ctx, storeId);
+      const scope = storeId == null ? { storeId: null } : { storeId: oid(storeId) };
+      return HomeBanner.find(scope).sort({ slot: 1 }).exec();
+    },
+    collectionProducts: async (_, { collectionId, storeId, limit, offset }) => {
+      const collection = await CommercialCollection.findById(collectionId);
+      if (!collection || (collection.storeId && String(collection.storeId) !== String(storeId)) || !isInWindow(collection)) return [];
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 24, 48));
+      const safeOffset = Math.max(0, Math.min(Number(offset) || 0, 10000));
+      const base = { storeId: oid(storeId), isActive: true };
+      let docs;
+      if (collection.rule === 'CURATED') {
+        docs = await Product.find({ ...base, _id: { $in: collection.productIds } }).exec();
+        const position = new Map(collection.productIds.map((id, i) => [String(id), i]));
+        docs.sort((a, b) => position.get(String(a._id)) - position.get(String(b._id)));
+      } else if (collection.rule === 'CATEGORY') {
+        docs = await Product.find({ ...base, categoryId: collection.categoryId }).sort({ name: 1, _id: 1 }).skip(safeOffset).limit(safeLimit).exec();
+      } else if (collection.rule === 'ACTIVE_OFFERS') {
+        const now = new Date();
+        docs = await Product.find({ ...base, discounts: { $elemMatch: { percent: { $gt: 0 }, $or: [{ startsAt: null }, { startsAt: { $lte: now } }], $and: [{ $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }] } } }).sort({ name: 1, _id: 1 }).skip(safeOffset).limit(safeLimit).exec();
+      } else {
+        const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const sales = await Order.aggregate([
+          { $match: { storeId: oid(storeId), status: 'DELIVERED', createdAt: { $gte: since } } },
+          { $unwind: '$items' }, { $match: { 'items.productId': { $ne: null } } },
+          { $group: { _id: '$items.productId', quantity: { $sum: '$items.quantity' } } },
+          { $sort: { quantity: -1, _id: 1 } }, { $skip: safeOffset }, { $limit: safeLimit },
+        ]);
+        const positions = new Map(sales.map((row, i) => [String(row._id), i]));
+        docs = positions.size ? await Product.find({ ...base, _id: { $in: [...positions.keys()].map(oid) } }).exec() : [];
+        docs.sort((a, b) => positions.get(String(a._id)) - positions.get(String(b._id)));
+      }
+      return docs.slice(0, safeLimit);
+    },
+
     users: async (_, { limit, offset }, ctx) => {
       requirePermission(ctx, PERMISSIONS.USERS_MANAGE);
       const docs = await User.find().sort({ createdAt: -1 }).skip(offset).limit(Math.min(limit, 100)).exec();
@@ -1151,6 +1281,75 @@ const resolvers = {
     uploadCatalogImage: async (_, { storeId, dataUrl }, ctx) => {
       await requireCatalogStore(ctx, storeId);
       return uploadCatalogImage(dataUrl);
+    },
+    createCommercialCollection: async (_, { input }, ctx) => {
+      await requirePromotionScope(ctx, input.storeId);
+      await assertPromotionWindow(input);
+      const collection = await CommercialCollection.create({ ...input, storeId: input.storeId ? oid(input.storeId) : null });
+      catalogEvent(ctx, 'COMMERCIAL_COLLECTION_CREATED', 'CommercialCollection', collection, collection.name);
+      return collection;
+    },
+    updateCommercialCollection: async (_, { id, input }, ctx) => {
+      const collection = await CommercialCollection.findById(id);
+      if (!collection) throw notFound('COMMERCIAL_COLLECTION', id);
+      await requirePromotionScope(ctx, collection.storeId);
+      if (input.storeId != null && String(input.storeId) !== String(collection.storeId ?? '')) throw new DomainError('No se puede cambiar la sucursal de una colección existente.', 'PROMOTION_SCOPE_IMMUTABLE');
+      await assertPromotionWindow({ ...input, storeId: collection.storeId });
+      Object.assign(collection, { ...input, storeId: collection.storeId });
+      await collection.save();
+      catalogEvent(ctx, 'COMMERCIAL_COLLECTION_UPDATED', 'CommercialCollection', collection, collection.name);
+      return collection;
+    },
+    setCommercialCollectionActive: async (_, { id, active }, ctx) => {
+      const collection = await CommercialCollection.findById(id);
+      if (!collection) throw notFound('COMMERCIAL_COLLECTION', id);
+      await requirePromotionScope(ctx, collection.storeId);
+      collection.isActive = active; await collection.save();
+      catalogEvent(ctx, 'COMMERCIAL_COLLECTION_ACTIVE_CHANGED', 'CommercialCollection', collection, active ? 'Activada' : 'Retirada');
+      return collection;
+    },
+    createPortfolio: async (_, { input }, ctx) => {
+      await requirePromotionScope(ctx, input.storeId);
+      await assertPromotionWindow(input);
+      await assertCollectionReference(input.collectionId, input.storeId);
+      const portfolio = await Portfolio.create({ ...input, storeId: input.storeId ? oid(input.storeId) : null });
+      catalogEvent(ctx, 'PORTFOLIO_CREATED', 'Portfolio', portfolio, portfolio.name);
+      return portfolio;
+    },
+    updatePortfolio: async (_, { id, input }, ctx) => {
+      const portfolio = await Portfolio.findById(id);
+      if (!portfolio) throw notFound('PORTFOLIO', id);
+      await requirePromotionScope(ctx, portfolio.storeId);
+      if (input.storeId != null && String(input.storeId) !== String(portfolio.storeId ?? '')) throw new DomainError('No se puede cambiar la sucursal de un portafolio existente.', 'PROMOTION_SCOPE_IMMUTABLE');
+      await assertPromotionWindow(input);
+      await assertCollectionReference(input.collectionId, portfolio.storeId);
+      Object.assign(portfolio, { ...input, storeId: portfolio.storeId }); await portfolio.save();
+      catalogEvent(ctx, 'PORTFOLIO_UPDATED', 'Portfolio', portfolio, portfolio.name);
+      return portfolio;
+    },
+    setPortfolioActive: async (_, { id, active }, ctx) => {
+      const portfolio = await Portfolio.findById(id);
+      if (!portfolio) throw notFound('PORTFOLIO', id);
+      await requirePromotionScope(ctx, portfolio.storeId);
+      portfolio.isActive = active; await portfolio.save();
+      catalogEvent(ctx, 'PORTFOLIO_ACTIVE_CHANGED', 'Portfolio', portfolio, active ? 'Activado' : 'Retirado');
+      return portfolio;
+    },
+    saveHomeBanner: async (_, { input }, ctx) => {
+      await requirePromotionScope(ctx, input.storeId);
+      await assertBannerReferences(input);
+      const scope = input.storeId ? oid(input.storeId) : null;
+      const banner = await HomeBanner.findOneAndUpdate({ storeId: scope, slot: input.slot }, { ...input, storeId: scope }, { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true });
+      catalogEvent(ctx, 'HOME_BANNER_SAVED', 'HomeBanner', banner, `Posición ${banner.slot}`);
+      return banner;
+    },
+    setHomeBannerActive: async (_, { id, active }, ctx) => {
+      const banner = await HomeBanner.findById(id);
+      if (!banner) throw notFound('HOME_BANNER', id);
+      await requirePromotionScope(ctx, banner.storeId);
+      banner.isActive = active; await banner.save();
+      catalogEvent(ctx, 'HOME_BANNER_ACTIVE_CHANGED', 'HomeBanner', banner, active ? 'Activado' : 'Retirado');
+      return banner;
     },
 
     // ---------- Usuarios ----------

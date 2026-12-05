@@ -52,6 +52,16 @@ export const ERROR_CODES = {
     fields: ['context', 'min?', 'max?'],
   },
   INVALID_DAY_FORMAT: { description: 'El día de la consulta de auditoría no tiene el formato YYYY-MM-DD.', fields: ['field'] },
+  INVALID_PROMOTION_ORDER: { description: 'El orden de presentación de la colección no es válido.', fields: [] },
+  PROMOTION_CATEGORY_REQUIRED: { description: 'Una colección por categoría requiere una categoría.', fields: [] },
+  PROMOTION_PRODUCTS_REQUIRED: { description: 'Una colección curada requiere productos.', fields: [] },
+  PROMOTION_PRODUCT_LIMIT: { description: 'La colección supera el máximo de productos seleccionados.', fields: [] },
+  PROMOTION_DUPLICATE_PRODUCT: { description: 'La colección contiene productos repetidos.', fields: [] },
+  PROMOTION_SCOPE_IMMUTABLE: { description: 'No se puede cambiar el alcance de sucursal de una colección ya creada.', fields: [] },
+  PROMOTION_STORE_MISMATCH: { description: 'El contenido o destino pertenece a otra sucursal.', fields: [] },
+  PROMOTION_STORE_REQUIRED: { description: 'Este banner requiere una sucursal para mostrar un producto.', fields: [] },
+  INVALID_BANNER_SLOT: { description: 'La posición del banner debe estar entre 1 y 5.', fields: [] },
+  INVALID_BANNER_DESTINATION: { description: 'El destino del banner no existe o está inactivo.', fields: [] },
 
   // ---------- Paquetes ----------
   PACKAGE_SIZE_OUT_OF_RANGE: { description: 'El paquete tiene menos productos que el mínimo o más que el máximo.', fields: ['count', 'min', 'max'] },

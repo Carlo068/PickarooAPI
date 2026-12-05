@@ -150,6 +150,105 @@ type Store @key(fields: "id") {
   categories: [Category!]!
 }
 
+enum CollectionRule { CURATED CATEGORY ACTIVE_OFFERS BEST_SELLERS }
+
+type CommercialCollection {
+  id: ID!
+  name: String!
+  slug: String!
+  description: String
+  storeId: ID
+  rule: CollectionRule!
+  categoryId: ID
+  productIds: [ID!]!
+  imageUrl: String!
+  imageAlt: String!
+  sortOrder: Int!
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type Portfolio {
+  id: ID!
+  name: String!
+  slug: String!
+  description: String
+  storeId: ID
+  collectionId: ID!
+  imageUrl: String!
+  imageAlt: String!
+  sortOrder: Int!
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type HomeBanner {
+  id: ID!
+  slot: Int!
+  storeId: ID
+  imageUrl: String!
+  imageAlt: String!
+  actionLabel: String!
+  productId: ID
+  collectionId: ID
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean!
+}
+
+type StorefrontContent {
+  banners: [HomeBanner!]!
+  collections: [CommercialCollection!]!
+  portfolios: [Portfolio!]!
+}
+
+input CommercialCollectionInput {
+  name: String!
+  slug: String!
+  description: String
+  storeId: ID
+  rule: CollectionRule!
+  categoryId: ID
+  productIds: [ID!] = []
+  imageUrl: String!
+  imageAlt: String!
+  sortOrder: Int = 0
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean = true
+}
+input PortfolioInput {
+  name: String!
+  slug: String!
+  description: String
+  storeId: ID
+  collectionId: ID!
+  imageUrl: String!
+  imageAlt: String!
+  sortOrder: Int = 0
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean = true
+}
+input HomeBannerInput {
+  slot: Int!
+  storeId: ID
+  imageUrl: String!
+  imageAlt: String!
+  actionLabel: String!
+  productId: ID
+  collectionId: ID
+  startsAt: DateTime
+  endsAt: DateTime
+  isActive: Boolean = true
+}
+
 # ------------------------------------------------------------
 # Órdenes
 # ------------------------------------------------------------
@@ -595,6 +694,13 @@ type Query {
   stores(activeOnly: Boolean = true): [Store!]!
   store(id: ID!): Store
 
+  "Contenido publicado de una sucursal, limitado a cinco banners elegibles."
+  storefrontContent(storeId: ID!): StorefrontContent!
+  commercialCollections(storeId: ID, activeOnly: Boolean = true): [CommercialCollection!]!
+  portfolios(storeId: ID, activeOnly: Boolean = true): [Portfolio!]!
+  homeBanners(storeId: ID): [HomeBanner!]!
+  collectionProducts(collectionId: ID!, storeId: ID!, limit: Int = 24, offset: Int = 0): [Product!]!
+
   users(limit: Int = 20, offset: Int = 0): [User!]!
   user(id: ID!): User
 
@@ -633,6 +739,14 @@ type Query {
 type Mutation {
   "Carga una imagen de catálogo (máximo 5 MB); requiere catalog:manage."
   uploadCatalogImage(storeId: ID!, dataUrl: String!): UploadedImage!
+  createCommercialCollection(input: CommercialCollectionInput!): CommercialCollection!
+  updateCommercialCollection(id: ID!, input: CommercialCollectionInput!): CommercialCollection!
+  setCommercialCollectionActive(id: ID!, active: Boolean!): CommercialCollection!
+  createPortfolio(input: PortfolioInput!): Portfolio!
+  updatePortfolio(id: ID!, input: PortfolioInput!): Portfolio!
+  setPortfolioActive(id: ID!, active: Boolean!): Portfolio!
+  saveHomeBanner(input: HomeBannerInput!): HomeBanner!
+  setHomeBannerActive(id: ID!, active: Boolean!): HomeBanner!
   login(input: LoginInput!): AuthPayload!
   registerCustomer(input: CreateUserInput!): CustomerRegistrationResult!
   resendCustomerVerification(email: String!): Boolean!

@@ -820,6 +820,15 @@ El SDL es la referencia completa de argumentos y tipos. Las operaciones se organ
 | Reparto | `availableDeliveries`, `myDeliveries`, `currentDelivery`, `driverLocation`; campos `driver`, `assignedAt` y `driverLocation` de `Order` | `acceptDelivery`, `releaseDelivery`, `reportDriverLocation` |
 | Listas | `shoppingLists`, `shoppingList` | `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
 | Analítica | `salesReport`, `packageComponentDemand` | — |
+| Contenido comercial | `storefrontContent`, `collectionProducts`, `commercialCollections`, `portfolios`, `homeBanners` | Alta/edición/activación/desactivación de colecciones, portafolios y banners |
+
+### Contenido comercial para la tienda
+
+El panel web `/app/admin/catalogo` usa `catalog:manage` para crear y editar productos mediante las mutaciones existentes, y colecciones, portafolios y banners mediante las operaciones de contenido. Los gestores quedan limitados a sus sucursales por la misma política de `WORKS_AT`; solo quien tenga alcance global puede guardar contenido sin `storeId`. Desactivar o retirar contenido conserva sus registros y la auditoría.
+
+`storefrontContent(storeId)` devuelve un máximo de cinco banners, doce colecciones y doce portafolios vigentes para una sucursal. Un banner tiene una sola imagen, un texto de botón y exactamente un destino interno: `productId` o `collectionId`. El contenido global se combina por posición/slug y el contenido local de la sucursal lo reemplaza. Una fecha de inicio es inclusiva y la expiración es exclusiva; el API no devuelve contenido aún no iniciado, vencido o inactivo. `collectionProducts(collectionId, storeId, offset, limit)` aplica la regla de la colección y limita cada página a 48 productos.
+
+Las imágenes se cargan usando `uploadCatalogImage(storeId, dataUrl)`, la integración de medios ya configurada. Acepta JPEG, PNG, GIF o WebP con un máximo de 5 MiB, verifica la firma del archivo y aplica una transformación de tamaño/formatos de entrega. No se guardan datos de imagen dentro de MongoDB.
 
 `products` admite filtros por sucursal, categoría, búsqueda de texto y estado activo; `packages`, por sucursal y estado activo. `Store` expone `products`, `packages` y `categories`. Los reportes aceptan `storeId`. Productos, usuarios y pedidos usan `limit` y `offset`; el código limita el máximo de `limit` a 100, pero no implementa una validación completa de límites inferiores. Otros listados no están paginados.
 
