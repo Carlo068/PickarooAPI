@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isInWindow, validateBannerTarget, validateWindow, sortByOrder, activeCatalogGroups } from '../../src/domain/promotion-content.js';
+import { isInWindow, validateBannerTarget, validateWindow, sortByOrder, activeCatalogGroups, catalogGroupView } from '../../src/domain/promotion-content.js';
 
 test('promotion window includes its start and excludes its end', () => {
   const now = new Date('2026-12-04T12:00:00Z');
@@ -39,4 +39,15 @@ test('catalog groups exclude scheduled-out entries and sort by priority then pos
   assert.deepEqual(activeCatalogGroups(groups, now).map(group => group.id), [
     'higher-priority', 'earlier-position', 'later-position',
   ]);
+});
+
+test('catalog group view exposes Mongo identifiers as GraphQL ids', () => {
+  const id = { toString: () => 'catalog-collection-id' };
+  assert.deepEqual(catalogGroupView({ _id: id, sortOrder: 3 }), {
+    _id: id,
+    id: 'catalog-collection-id',
+    sortOrder: 3,
+    position: 3,
+    priority: 0,
+  });
 });

@@ -43,5 +43,10 @@ export function activeCatalogGroups(groups, now = new Date()) {
 
 export function catalogGroupView(collection) {
   const group = typeof collection.toObject === 'function' ? collection.toObject() : { ...collection };
-  return { ...group, position: group.position ?? group.sortOrder ?? 0, priority: group.priority ?? 0 };
+  return {
+    ...group,
+    id: group.id ?? (group._id == null ? undefined : String(group._id)),
+    position: group.position ?? group.sortOrder ?? 0,
+    priority: group.priority ?? 0,
+  };
 }
