@@ -48,6 +48,35 @@ export async function addToCart(userId, ref, quantity) {
   await redisClient.multi().hIncrBy(key, field(ref), quantity).expire(key, CART_TTL).exec();
 }
 
+// Apply a prepared set of lines as one Redis transaction. Callers must validate
+// ownership, store scope, and item availability before invoking this function.
+export async function addManyToCart(userId, lines) {
+  assertReady();
+  const additions = new Map();
+  for (const { ref, quantity } of lines) {
+    assertQuantity(quantity);
+    if (quantity === 0) throw new DomainError('La cantidad a agregar debe ser al menos 1.', 'INVALID_QUANTITY', { context: 'CART', min: 1, max: CART_MAX_QUANTITY });
+    const key = field(ref);
+    additions.set(key, (additions.get(key) ?? 0) + quantity);
+  }
+  if (!additions.size) return;
+
+  const key = cartKey(userId);
+  const current = await redisClient.hGetAll(key);
+  const newKeys = [...additions.keys()].filter(itemKey => current[itemKey] == null);
+  if (Object.keys(current).length + newKeys.length > CART_MAX_LINES) {
+    throw new DomainError(`El carrito admite hasta ${CART_MAX_LINES} partidas.`, 'CART_FULL', { maxLines: CART_MAX_LINES });
+  }
+  for (const [itemKey, quantity] of additions) {
+    assertQuantity(Number(current[itemKey] ?? 0) + quantity);
+  }
+
+  const transaction = redisClient.multi();
+  for (const [itemKey, quantity] of additions) transaction.hIncrBy(key, itemKey, quantity);
+  transaction.expire(key, CART_TTL);
+  await transaction.exec();
+}
+
 // Fija la cantidad exacta; 0 quita la partida.
 export async function setCartQuantity(userId, ref, quantity) {
   assertReady();

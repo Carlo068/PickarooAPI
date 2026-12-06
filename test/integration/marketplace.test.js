@@ -104,6 +104,43 @@ test('a cart holds one store: another store item gives CART_STORE_MISMATCH, clea
   assert.deepEqual(cart.items.map(i => i.product.id), [pb.id]);
 });
 
+test('adding a saved shopping list adds only the selected store and rejects a mixed-store cart atomically', async () => {
+  const customer = await newCustomer();
+  const storeA = await newStore();
+  const storeB = await newStore();
+  const productA = await newProduct({ storeId: storeA.id, name: `Lista A ${uid()}` });
+  const productB = await newProduct({ storeId: storeB.id, name: `Lista B ${uid()}` });
+  const { createShoppingList: list } = await ok(
+    'mutation($input: ShoppingListInput!) { createShoppingList(input: $input) { id } }',
+    { input: { userId: customer.id, name: 'Compra compartida' } }, customer.token,
+  );
+  const ADD_LINE = 'mutation($listId: ID!, $productId: ID!) { addItemToShoppingList(listId: $listId, productId: $productId) { id } }';
+  await ok(ADD_LINE, { listId: list.id, productId: productA.id }, customer.token);
+  await ok(ADD_LINE, { listId: list.id, productId: productB.id }, customer.token);
+
+  const ADD_LIST = `mutation($listId: ID!, $storeId: ID!) { addShoppingListToCart(listId: $listId, storeId: $storeId) { ${CART_FIELDS} } }`;
+  const first = (await ok(ADD_LIST, { listId: list.id, storeId: storeA.id }, customer.token)).addShoppingListToCart;
+  assert.equal(first.store.id, storeA.id);
+  assert.equal(first.itemCount, 1);
+  assert.deepEqual(first.items.map(item => item.product?.id), [productA.id]);
+
+  await fails('CART_STORE_MISMATCH', ADD_LIST, { listId: list.id, storeId: storeB.id }, customer.token);
+  const stillOneStore = (await ok(CART, { s: storeA.id }, customer.token)).cart;
+  assert.equal(stillOneStore.store.id, storeA.id);
+  assert.equal(stillOneStore.itemCount, 1, 'a rejected add does not partially change the cart');
+
+  await ok('mutation { clearCart }', {}, customer.token);
+  const race = await Promise.allSettled([
+    ok(ADD_LIST, { listId: list.id, storeId: storeA.id }, customer.token),
+    ok(ADD_LIST, { listId: list.id, storeId: storeB.id }, customer.token),
+  ]);
+  assert.equal(race.filter(result => result.status === 'fulfilled').length, 1);
+  const rejected = race.find(result => result.status === 'rejected');
+  assert.match(String(rejected?.reason), /CART_STORE_MISMATCH/);
+  const afterRace = (await ok(CART, {}, customer.token)).cart;
+  assert.equal(afterRace.items.length, 1, 'simultaneous adds cannot mix two stores');
+});
+
 test('quotes, orders and packages reject mixing stores (MIXED_STORES, STORE_MISMATCH, PACKAGE_STORE_MISMATCH)', async () => {
   const customer = await newCustomer();
   const [a, b] = [await newStore(), await newStore()];

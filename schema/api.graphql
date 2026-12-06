@@ -563,6 +563,11 @@ type Mutation {
   addItemToShoppingList(listId: ID!, productId: ID, packageId: ID, quantity: Int = 1): ShoppingList!
   removeItemFromShoppingList(listId: ID!, productId: ID, packageId: ID): ShoppingList!
   deleteShoppingList(id: ID!): Boolean!
+
+  """
+  Adds this user's shopping-list lines for one selected store in a single operation; another store's lines are left out.
+  """
+  addShoppingListToCart(listId: ID!, storeId: ID!): Cart!
 }
 
 type Order {
