@@ -38,6 +38,12 @@ describe('integration harness configuration and redaction', () => {
     assert.equal(output, 'prefix *** suffix');
   });
 
+  test('releases complete log lines immediately while holding only a partial tail', () => {
+    const hide = streamingRedactor({ secrets: ['a-long-secret-that-needs-a-streaming-overlap'] });
+    assert.equal(hide.write('🌱 Seed OK: ready.\n'), '🌱 Seed OK: ready.\n');
+    assert.equal(hide.end(), '');
+  });
+
   test('preserves full log lines when redaction splits an output chunk', () => {
     const lines = [];
     const buffer = createLineBuffer(line => lines.push(line));

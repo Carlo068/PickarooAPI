@@ -170,10 +170,17 @@ export function streamingRedactor(config) {
   let pending = '';
   return {
     write(chunk) {
-      const combined = pending + String(chunk);
+      let combined = pending + String(chunk);
+      let output = '';
+      // Secrets never contain newlines; release complete records immediately so
+      // readiness messages are observable even when a child becomes quiet.
+      const newline = combined.lastIndexOf('\n');
+      if (newline >= 0) {
+        output = redact(combined.slice(0, newline + 1));
+        combined = combined.slice(newline + 1);
+      }
       const boundary = Math.max(0, combined.length - overlap);
       let index = 0;
-      let output = '';
       while (index < boundary) {
         const match = secrets.find(secret => combined.startsWith(secret, index));
         if (match) { output += '***'; index += match.length; }
