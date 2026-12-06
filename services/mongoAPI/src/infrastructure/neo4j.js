@@ -7,10 +7,9 @@
 // ============================================================
 
 import neo4j from 'neo4j-driver';
+import { neo4jConnection } from '../../../../scripts/hosted-env.mjs';
 
-const uri = process.env.NEO4J_URI || 'bolt://localhost:7687';
-const user = process.env.NEO4J_USER || 'neo4j';
-const password = process.env.NEO4J_PASSWORD || 'pickaroo123'; // el de docker-compose.yml
+const { uri, user, password, database } = neo4jConnection();
 
 export const neo4jDriver = neo4j.driver(uri, neo4j.auth.basic(user, password), {
   maxConnectionPoolSize: 50,
@@ -62,7 +61,7 @@ function withTimeout(promise) {
 // y vuelve a intentarlo en segundo plano.
 async function run(query, params, routing) {
   try {
-    const { records } = await withTimeout(neo4jDriver.executeQuery(query, params, { routing, database: process.env.NEO4J_DATABASE || 'neo4j' }));
+    const { records } = await withTimeout(neo4jDriver.executeQuery(query, params, { routing, database }));
     return records.map(r => r.toObject());
   } catch (err) {
     if (err.code === 'ServiceUnavailable' || err.code === 'SessionExpired') {

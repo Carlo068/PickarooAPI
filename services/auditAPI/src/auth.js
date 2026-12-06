@@ -9,11 +9,12 @@
 import jwt from 'jsonwebtoken';
 import { GraphQLError } from 'graphql';
 import { createClient } from 'redis';
+import { redisConnectionUrl } from '../../../scripts/hosted-env.mjs';
 
 export const AUDIT_VIEW = 'audit:view';
 
 export const redisClient = createClient({
-  url: process.env.REDIS_URL || 'redis://default:pickaroo123@localhost:6379',
+  url: redisConnectionUrl(),
   disableOfflineQueue: true,
   socket: { reconnectStrategy: retries => Math.min(retries * 500, 5000) },
 });

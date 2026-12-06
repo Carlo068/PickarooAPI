@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch index.js",
-    "start": "node index.js",
+    "dev": "node --import ../scripts/preload-root-env.js --watch index.js",
+    "start": "node --import ../scripts/preload-root-env.js index.js",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

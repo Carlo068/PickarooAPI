@@ -26,6 +26,9 @@
     "@apollo/federation-internals": "^2.14.4",
     "concurrently": "^8.2.2"
   },
+  "dependencies": {
+    "dotenv": "^16.4.5"
+  },
   "allowScripts": {
     "@apollo/protobufjs@1.2.8": true,
     "protobufjs@7.6.5": true

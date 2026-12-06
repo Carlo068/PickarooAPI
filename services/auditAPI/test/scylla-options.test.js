@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import cassandra from 'cassandra-driver';
-import { scyllaConfig } from '../src/scylla-options.js';
+import { detectScyllaDataCenter, scyllaConfig, scyllaConfigForDataCenter } from '../src/scylla-options.js';
 
 describe('scyllaConfig', () => {
   test('por defecto: el ScyllaDB local de docker-compose (sin auth ni TLS)', () => {
@@ -19,6 +19,36 @@ describe('scyllaConfig', () => {
     assert.equal(c.clientOptions.protocolOptions.port, 19042);
     assert.equal(c.clientOptions.localDataCenter, 'AWS_US_EAST_1');
     assert.equal(c.keyspace, 'demo');
+  });
+
+  test('acepta las variables SCYLLA_* y detecta el datacenter cuando el endpoint es alojado', () => {
+    const c = scyllaConfig({ SCYLLA_HOST: 'a.example,b.example', SCYLLA_PORT: '9142', SCYLLA_USERNAME: 'user', SCYLLA_PASSWORD: 'pass', SCYLLA_TLS: 'yes', SCYLLA_KEYSPACE: 'hosted' });
+    assert.deepEqual(c.clientOptions.contactPoints, ['a.example', 'b.example']);
+    assert.equal(c.clientOptions.protocolOptions.port, 9142);
+    assert.equal(c.localDataCenter, undefined);
+    assert.equal(c.clientOptions.localDataCenter, undefined);
+    assert.equal(c.clientOptions.sslOptions.rejectUnauthorized, true);
+    assert.equal(c.keyspace, 'hosted');
+    assert.ok(c.clientOptions.authProvider instanceof cassandra.auth.PlainTextAuthProvider);
+    const resolved = scyllaConfigForDataCenter(c, 'AWS_US_EAST_1');
+    assert.equal(resolved.clientOptions.localDataCenter, 'AWS_US_EAST_1');
+  });
+
+  test('detecta el datacenter con una conexión de lectura y cierra el cliente de prueba', async () => {
+    const config = scyllaConfig({ SCYLLA_HOST: 'a.example' });
+    const calls = [];
+    const detected = await detectScyllaDataCenter(config, { createClient: options => {
+      calls.push(options);
+      return {
+        connect: async () => {},
+        execute: async query => { calls.push(query); return { rows: [{ data_center: 'AWS_US_EAST_1' }] }; },
+        shutdown: async () => { calls.push('closed'); },
+      };
+    } });
+    assert.equal(detected, 'AWS_US_EAST_1');
+    assert.ok(calls[0].policies.loadBalancing instanceof cassandra.policies.loadBalancing.RoundRobinPolicy);
+    assert.equal(calls[1], 'SELECT data_center FROM system.local');
+    assert.equal(calls[2], 'closed');
   });
 
   test('usuario y contraseña: PlainTextAuthProvider', () => {
