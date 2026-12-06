@@ -1237,6 +1237,18 @@ const resolvers = {
       return Order.find({ driverId: oid(me.id), status: { $in: status } })
         .sort({ updatedAt: -1, _id: -1 }).skip(offset).limit(Math.min(limit, 100)).exec();
     },
+    myDeliveryEarnings: async (_, __, ctx) => {
+      const me = requirePermission(ctx, PERMISSIONS.ORDERS_DELIVER);
+      const [summary] = await Order.aggregate([
+        { $match: { driverId: oid(me.id), mode: 'DELIVERY', status: 'DELIVERED' } },
+        { $group: {
+          _id: null,
+          deliveredCount: { $sum: 1 },
+          totalCents: { $sum: { $round: [{ $multiply: ['$deliveryFee', 100] }, 0] } },
+        } },
+      ]);
+      return { deliveredCount: summary?.deliveredCount ?? 0, totalCents: summary?.totalCents ?? 0 };
+    },
     currentDelivery: (_, __, ctx) => {
       const me = requirePermission(ctx, PERMISSIONS.ORDERS_DELIVER);
       return Order.findOne({ driverId: oid(me.id), status: { $in: ACTIVE_DELIVERY_STATUSES } }).exec();

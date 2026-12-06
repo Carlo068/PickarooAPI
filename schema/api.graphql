@@ -341,6 +341,14 @@ input DiscountInput {
 }
 
 """
+Resumen de entregas completadas del repartidor autenticado, en centavos enteros.
+"""
+type DriverEarnings {
+  deliveredCount: Int!
+  totalCents: Int!
+}
+
+"""
 Última posición conocida del repartidor de una orden en camino: solo coordenadas y tiempos, nunca quién es ni su recorrido.
 """
 type DriverLocation {
@@ -1012,6 +1020,11 @@ type Query {
   Entregas del repartidor autenticado (orders:deliver). active: true, la activa (READY o IN_DELIVERY asignada a él); false, las entregadas y canceladas, la más reciente primero.
   """
   myDeliveries(active: Boolean = false, limit: Int = 20, offset: Int = 0): [Order!]!
+
+  """
+  Resumen global de ganancias de entregas completadas del repartidor autenticado; no incluye cancelaciones ni acepta userId.
+  """
+  myDeliveryEarnings: DriverEarnings!
 
   """La entrega activa del repartidor autenticado, o null (orders:deliver)."""
   currentDelivery: Order
