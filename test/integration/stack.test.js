@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeEnvironmentValue, integrationRequired, loadConfig, redactor, streamingRedactor } from './stack.js';
+import { composeEnvironmentValue, createLineBuffer, integrationRequired, loadConfig, redactor, streamingRedactor } from './stack.js';
 
 const compose = readFileSync(new URL('../../docker-compose.yml', import.meta.url), 'utf8');
 
@@ -36,5 +36,15 @@ describe('integration harness configuration and redaction', () => {
     const hide = streamingRedactor({ secrets: ['mongo-secret'] });
     const output = hide.write('prefix mongo-') + hide.write('secret suffix') + hide.end();
     assert.equal(output, 'prefix *** suffix');
+  });
+
+  test('preserves full log lines when redaction splits an output chunk', () => {
+    const lines = [];
+    const buffer = createLineBuffer(line => lines.push(line));
+    buffer.write('📥 Consu');
+    buffer.write('miendo la cola "pickaroo.events.it"');
+    buffer.write(' hacia ScyllaDB.\n');
+    buffer.flush();
+    assert.deepEqual(lines, ['📥 Consumiendo la cola "pickaroo.events.it" hacia ScyllaDB.']);
   });
 });

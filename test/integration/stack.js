@@ -186,6 +186,23 @@ export function streamingRedactor(config) {
   };
 }
 
+export function createLineBuffer(onLine) {
+  let pending = '';
+  const write = text => {
+    const parts = `${pending}${text}`.split(/\r?\n/);
+    pending = parts.pop();
+    for (const line of parts.filter(Boolean)) onLine(line);
+  };
+  return {
+    write,
+    flush(text = '') {
+      write(text);
+      if (pending) onLine(pending);
+      pending = '';
+    },
+  };
+}
+
 // ---------- ¿Está arriba el Compose? ----------
 const SERVICES = [
   { name: 'MongoDB', port: 27017 },
@@ -377,18 +394,16 @@ export function startStack(config, log = console.log) {
       windowsHide: true,
     });
     const state = { name, child, lines: [], exited: null, waiters: [] };
-    const emit = text => {
-      for (const line of text.split(/\r?\n/).filter(Boolean)) {
+    const onLine = line => {
         logStream.write(`[${name}] ${line}\n`);
         state.lines.push(line);
         if (state.lines.length > 80) state.lines.shift();
         for (const w of state.waiters) if (w.pattern.test(line)) w.resolve();
-      }
     };
-    const outputStreams = [child.stdout, child.stderr].map(stream => ({ stream, decoder: new StringDecoder('utf8'), redactor: streamingRedactor(config) }));
+    const outputStreams = [child.stdout, child.stderr].map(stream => ({ stream, decoder: new StringDecoder('utf8'), redactor: streamingRedactor(config), lines: createLineBuffer(onLine) }));
     for (const output of outputStreams) {
-      output.stream.on('data', chunk => emit(output.redactor.write(output.decoder.write(chunk))));
-      output.stream.on('end', () => emit(output.redactor.write(output.decoder.end()) + output.redactor.end()));
+      output.stream.on('data', chunk => output.lines.write(output.redactor.write(output.decoder.write(chunk))));
+      output.stream.on('end', () => output.lines.flush(output.redactor.write(output.decoder.end()) + output.redactor.end()));
     }
     child.on('exit', code => {
       state.exited = code ?? 'signal';
