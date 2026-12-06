@@ -97,6 +97,10 @@ export const ERROR_CODES = {
     description: 'El carrito ya tiene artículos de otra sucursal (`cartStoreId`); para agregar este (de `itemStoreId`) hay que vaciarlo primero.',
     fields: ['cartStoreId', 'itemStoreId'],
   },
+  SHOPPING_LIST_EMPTY_FOR_STORE: {
+    description: 'La lista no contiene artículos de la sucursal seleccionada.',
+    fields: ['listId', 'storeId'],
+  },
 
   // ---------- Cotización y compra ----------
   QUOTE_EXPIRED: { description: 'La cotización expiró o no existe; hay que reconfirmar.', fields: ['newQuote'] },

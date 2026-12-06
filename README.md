@@ -212,7 +212,7 @@ MongoDB sigue siendo la fuente de verdad. Redis Stack (RedisJSON + RediSearch) s
 #### Carrito y cotizaciones: precios que cambian y productos que desaparecen
 
 - **El carrito no guarda precios**, solo ids y cantidades. Cada lectura (`cart`) lo contrasta con el catálogo actual de MongoDB (`reconcileCart` en el dominio). Un cambio de precio se ve al instante, y lo que ya no se puede comprar aparece en `unavailable` con su motivo (`DELETED`, `INACTIVE`, `OUT_OF_STOCK`, `INSUFFICIENT_STOCK`, `OTHER_STORE`) en lugar de cobrarse. Desactivar o borrar un producto no exige recorrer los carritos.
-- **Un carrito es de una sola sucursal.** No se guarda aparte: es la de sus partidas (`Cart.store`, null si está vacío). `addToCart` (y `setCartItemQuantity` con una partida nueva) rechaza un artículo de otra sucursal con `CART_STORE_MISMATCH` (`cartStoreId`, `itemStoreId`); el cliente ofrece "vaciar el carrito y agregar" (`clearCart` y de nuevo `addToCart`). El argumento `storeId` de `cart` es solo una pista: si no es la sucursal del carrito, `STORE_MISMATCH`. Un carrito que ya mezclaba sucursales (anterior al marketplace) se queda con la sucursal de la pista o, sin pista, con la que tiene más partidas; las demás aparecen en `unavailable` con `OTHER_STORE`. La comprobación al agregar no es atómica entre dos peticiones simultáneas; si se colara una mezcla, la lectura la reporta como `OTHER_STORE`.
+- **Un carrito es de una sola sucursal.** No se guarda aparte: es la de sus partidas (`Cart.store`, null si está vacío). `addToCart`, `setCartItemQuantity` y `addShoppingListToCart` rechazan artículos de otra sucursal con `CART_STORE_MISMATCH`; el cliente ofrece vaciar el carrito y agregar después. Las escrituras de carrito y el checkout usan un lease lock Redis por usuario para serializar validación y persistencia, y la lista se escribe como una sola transacción Redis. El argumento `storeId` de `cart` es solo una pista: si no es la sucursal del carrito, `STORE_MISMATCH`. Un carrito antiguo que ya mezclaba sucursales se reconcilia al leerlo; las demás aparecen en `unavailable` con `OTHER_STORE`.
 - **Una cotización y una orden son de una sola sucursal**: la de sus artículos. `QuoteInput.storeId`, `CreateOrderInput.storeId` y `CheckoutCartInput.storeId` son pistas opcionales: si no coinciden, `STORE_MISMATCH` (`expectedStoreId`, `itemsStoreId`); artículos de varias sucursales, `MIXED_STORES` (`storeIds`). El costo de envío y el umbral de envío gratis son los de esa sucursal.
 - **Una cotización no congela el precio**: es el total que el cliente vio. `quoteOrder` y `cart` devuelven `quoteId`. Si se manda en `createOrder` o `checkoutCart`, la compra se recalcula contra MongoDB y se compara (`assertQuoteStillValid`):
   - precios, descuentos, envío o total distintos → `PRICE_CHANGED`;
@@ -335,7 +335,7 @@ Permisos por operación (errores `UNAUTHENTICATED` sin sesión y `FORBIDDEN` sin
 |---|---|
 | Público | `registerCustomer` (siempre `CUSTOMER`), `resendCustomerVerification`, `verifyCustomerEmail`, `login`, `refreshToken`, `categories`, `category`, `products`, `product`, `packages`, `package`, `stores`, `store`, `quoteOrder` |
 | Sesión iniciada | `me`, `myAccess`, `myMenu`, `canAccessRoute`, `logout`, `logoutAllDevices`, `cart`, `addToCart`, `setCartItemQuantity`, `removeFromCart`, `clearCart`, `checkoutCart`, `recentOrders` |
-| Dueño o `users:manage` | `user`, `addUserAddress`, `updateUserAddress`, `setDefaultAddress`, `removeUserAddress`, `createOrder`, `shoppingLists`, `shoppingList`, `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
+| Dueño o `users:manage` | `user`, `addUserAddress`, `updateUserAddress`, `setDefaultAddress`, `removeUserAddress`, `createOrder`, `shoppingLists`, `shoppingList`, `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList`, `addShoppingListToCart` |
 | Dueño o personal de la sucursal | `order`, `orderByNumber`, `orders` (cliente: las suyas; personal de mostrador: las de sus sucursales; repartidor: las disponibles para aceptar de sus sucursales y las asignadas a él), `cancelOrder`, `updateOrderStatus` (según la tabla anterior), `driverLocation` (quien puede ver la orden: su cliente, el personal de la sucursal, su repartidor asignado y ADMIN) |
 | `orders:deliver` (sucursales del alcance) | `availableDeliveries`, `acceptDelivery`, `myDeliveries`, `currentDelivery` |
 | Repartidor asignado, `orders:prepare` en la sucursal o ADMIN | `releaseDelivery` |
@@ -505,6 +505,7 @@ Los campos de `extensions` están en camelCase y los marcados con `?` son opcion
 | `CART_EMPTY` | El carrito está vacío. | — |
 | `CART_HAS_UNAVAILABLE_ITEMS` | Hay partidas del carrito que ya no se pueden comprar. | `unavailable` |
 | `CART_STORE_MISMATCH` | El carrito ya tiene artículos de otra sucursal (`cartStoreId`); para agregar este (de `itemStoreId`) hay que vaciarlo primero. | `cartStoreId`, `itemStoreId` |
+| `SHOPPING_LIST_EMPTY_FOR_STORE` | La lista no tiene artículos disponibles de la sucursal elegida. | `listId`, `storeId` |
 
 **Cotización y compra**
 
@@ -824,7 +825,7 @@ El SDL es la referencia completa de argumentos y tipos. Las operaciones se organ
 | Carrito | `cart` | `addToCart`, `setCartItemQuantity`, `removeFromCart`, `clearCart`, `checkoutCart` |
 | Pedidos | `quoteOrder`, `orders`, `order`, `orderByNumber`, `recentOrders` | `createOrder`, `updateOrderStatus`, `cancelOrder` |
 | Reparto | `availableDeliveries`, `myDeliveries`, `currentDelivery`, `driverLocation`; campos `driver`, `assignedAt` y `driverLocation` de `Order` | `acceptDelivery`, `releaseDelivery`, `reportDriverLocation` |
-| Listas | `shoppingLists`, `shoppingList` | `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
+| Listas | `shoppingLists`, `shoppingList` | `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList`, `addShoppingListToCart` |
 | Analítica | `salesReport`, `packageComponentDemand` | — |
 | Contenido comercial | `storefrontContent`, `collectionProducts`, `commercialCollections`, `portfolios`, `homeBanners` | Alta/edición/activación/desactivación de colecciones, portafolios y banners |
 
@@ -1474,7 +1475,7 @@ Aspectos relevantes al continuar el desarrollo:
 - Sin Redis nadie puede iniciar sesión ni usar un token existente (falla cerrado); el catálogo público sigue disponible.
 - El caché es de lectura. Las copias de producto pueden mostrar datos de hasta `CACHE_TTL_PRODUCT` segundos de antigüedad si MongoDB se modifica por fuera de la API; las compras siempre usan MongoDB. El caché y las sesiones asumen un solo proceso de mongoAPI.
 - El stock es de cada producto y, por lo tanto, de su sucursal. El descuento de stock al comprar es atómico por producto pero no es una transacción multidocumento junto con la orden.
-- Las listas guardadas (`shoppingLists`) pueden mezclar artículos de varias sucursales; si el cliente agrega sus artículos al carrito, el carrito rechaza los de otra sucursal (`CART_STORE_MISMATCH`).
+- Las listas guardadas (`shoppingLists`) pueden mezclar artículos de varias sucursales. `addShoppingListToCart(listId, storeId)` agrega en una sola operación solo las partidas de la sucursal elegida, valida que el carrito actual pertenezca a esa sucursal y no deja cambios parciales si otra sucursal ya ocupa el carrito (`CART_STORE_MISMATCH`).
 - La idempotencia no compara el contenido de solicitudes repetidas.
 - Las cantidades son enteras: no se puede pedir medio kilo de un producto vendido por `KG`.
 - La selección de campos GraphQL no evita por sí sola consultas repetidas al resolver relaciones.

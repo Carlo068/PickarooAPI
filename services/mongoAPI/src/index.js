@@ -52,6 +52,7 @@ import { redisClient, initRedis } from './infrastructure/redis-om.js';
 import { getProduct, invalidateProducts, getUser, cacheUser, userView } from './infrastructure/entity-cache.js';
 import { hashPassword, verifyPassword } from './infrastructure/passwords.js';
 import * as cartStore from './infrastructure/cart-store.js';
+import { withRedisLeaseLock } from './infrastructure/redis-lease-lock.js';
 import { saveQuote, getQuote, deleteQuote } from './infrastructure/quote-store.js';
 import { createLocationStore } from './infrastructure/location-store.js';
 import { RECENT_ORDERS, pushRecentOrder, getRecentOrderIds, setRecentOrders } from './infrastructure/recent-orders.js';
@@ -694,6 +695,8 @@ async function assertCartAcceptsRef(userId, ref) {
   const lines = await loadLines(await cartStore.getCart(userId));
   assertCartAccepts(cartStoreId(lines), doc.storeId);
 }
+
+const cartMutationLockKey = userId => `cart:mutation:${userId}`;
 
 // Descuenta stock solo si alcanza (condición atómica por producto). Si algún
 // producto no alcanza, devuelve lo ya descontado y rechaza la compra.
@@ -1716,25 +1719,34 @@ const resolvers = {
     addToCart: async (_, { productId, packageId, quantity }, ctx) => {
       const me = requireAuth(ctx);
       const ref = itemRef({ productId, packageId });
-      await assertCartAcceptsRef(me.id, ref);
-      await cartStore.addToCart(me.id, ref, quantity);
-      return buildCart(me.id);
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        await assertCartAcceptsRef(me.id, ref);
+        await cartStore.addToCart(me.id, ref, quantity);
+        return buildCart(me.id);
+      }, { service: 'CART' });
     },
     setCartItemQuantity: async (_, { productId, packageId, quantity }, ctx) => {
       const me = requireAuth(ctx);
       const ref = itemRef({ productId, packageId });
-      if (quantity > 0) await assertCartAcceptsRef(me.id, ref);
-      await cartStore.setCartQuantity(me.id, ref, quantity);
-      return buildCart(me.id);
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        if (quantity > 0) await assertCartAcceptsRef(me.id, ref);
+        await cartStore.setCartQuantity(me.id, ref, quantity);
+        return buildCart(me.id);
+      }, { service: 'CART' });
     },
     removeFromCart: async (_, { productId, packageId }, ctx) => {
       const me = requireAuth(ctx);
-      await cartStore.removeFromCart(me.id, itemRef({ productId, packageId }));
-      return buildCart(me.id);
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        await cartStore.removeFromCart(me.id, itemRef({ productId, packageId }));
+        return buildCart(me.id);
+      }, { service: 'CART' });
     },
     clearCart: async (_, __, ctx) => {
-      await cartStore.clearCart(requireAuth(ctx).id);
-      return true;
+      const me = requireAuth(ctx);
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        await cartStore.clearCart(me.id);
+        return true;
+      }, { service: 'CART' });
     },
 
     // Compra el carrito del usuario autenticado. Si alguna partida ya no se
@@ -1742,25 +1754,27 @@ const resolvers = {
     // orden se creó.
     checkoutCart: async (_, { input }, ctx) => {
       const me = requireAuth(ctx);
-      if (input.idempotencyKey) {
-        const existing = await Order.findOne({ userId: oid(me.id), idempotencyKey: input.idempotencyKey });
-        if (existing) return existing;
-      }
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        if (input.idempotencyKey) {
+          const existing = await Order.findOne({ userId: oid(me.id), idempotencyKey: input.idempotencyKey });
+          if (existing) return existing;
+        }
 
-      const refs = await cartStore.getCart(me.id);
-      if (!refs.length) throw new DomainError('El carrito está vacío.', 'CART_EMPTY');
-      const lines = await loadLines(refs);
-      const { unavailable } = reconcileCart(lines, { storeId: cartStoreId(lines, input.storeId) });
-      if (unavailable.length) {
-        const names = unavailable.map(u => (u.package ?? u.product)?.name ?? 'producto eliminado').join(', ');
-        throw new DomainError(`Hay partidas no disponibles en el carrito: ${names}.`, 'CART_HAS_UNAVAILABLE_ITEMS', {
-          unavailable: unavailable.map(u => ({ productId: u.productId ?? null, packageId: u.packageId ?? null, reason: u.reason, availableQuantity: u.available })),
-        });
-      }
+        const refs = await cartStore.getCart(me.id);
+        if (!refs.length) throw new DomainError('El carrito está vacío.', 'CART_EMPTY');
+        const lines = await loadLines(refs);
+        const { unavailable } = reconcileCart(lines, { storeId: cartStoreId(lines, input.storeId) });
+        if (unavailable.length) {
+          const names = unavailable.map(u => (u.package ?? u.product)?.name ?? 'producto eliminado').join(', ');
+          throw new DomainError(`Hay partidas no disponibles en el carrito: ${names}.`, 'CART_HAS_UNAVAILABLE_ITEMS', {
+            unavailable: unavailable.map(u => ({ productId: u.productId ?? null, packageId: u.packageId ?? null, reason: u.reason, availableQuantity: u.available })),
+          });
+        }
 
-      const order = await placeOrder({ ...input, userId: me.id, items: refs }, ctx);
-      await cartStore.clearCart(me.id);
-      return order;
+        const order = await placeOrder({ ...input, userId: me.id, items: refs }, ctx);
+        await cartStore.clearCart(me.id);
+        return order;
+      }, { service: 'CART' });
     },
 
     // El personal mueve las órdenes de SUS sucursales: orders:prepare (confirmar,
@@ -1824,6 +1838,38 @@ const resolvers = {
       requireSelfOrPermission(ctx, list.userId);
       await list.deleteOne();
       return true;
+    },
+    addShoppingListToCart: async (_, { listId, storeId }, ctx) => {
+      const me = requireAuth(ctx);
+      const list = await ShoppingList.findById(listId).exec();
+      if (!list) throw notFound('SHOPPING_LIST', listId);
+      requireSelfOrPermission(ctx, list.userId);
+
+      if (!mongoose.isValidObjectId(storeId)) throw notFound('STORE', storeId);
+      const store = await Store.findById(storeId).select('name isActive').exec();
+      if (!store) throw notFound('STORE', storeId);
+      if (!store.isActive) throw new DomainError(`La sucursal "${store.name}" no está activa.`, 'STORE_INACTIVE', { storeId, name: store.name });
+
+      const additions = [];
+      for (const item of list.items) {
+        const ref = item.productId ? { productId: String(item.productId) } : { packageId: String(item.packageId) };
+        const Model = ref.productId ? Product : Package;
+        const doc = await Model.findById(ref.productId ?? ref.packageId).select('name storeId isActive').exec();
+        if (!doc) throw notFound(ref.productId ? 'PRODUCT' : 'PACKAGE', ref.productId ?? ref.packageId);
+        if (String(doc.storeId) !== String(storeId)) continue;
+        if (!doc.isActive) throw new DomainError(`"${doc.name}" no está disponible.`, 'ITEM_UNAVAILABLE', { itemType: ref.productId ? 'PRODUCT' : 'PACKAGE', id: String(doc._id), name: doc.name });
+        additions.push({ ref, quantity: item.quantity });
+      }
+      if (!additions.length) {
+        throw new DomainError('La lista no contiene artículos disponibles de esta sucursal.', 'SHOPPING_LIST_EMPTY_FOR_STORE', { listId, storeId });
+      }
+
+      return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
+        const existingLines = await loadLines(await cartStore.getCart(me.id));
+        assertCartAccepts(cartStoreId(existingLines), storeId);
+        await cartStore.addManyToCart(me.id, additions);
+        return buildCart(me.id);
+      }, { service: 'CART' });
     },
   },
 };
