@@ -853,6 +853,8 @@ type Mutation {
 
   "Cambia el rol en Neo4j (y su espejo en Mongo) y revoca las sesiones y los refresh tokens del usuario (users:manage)."
   assignRole(userId: ID!, role: UserRole!): Access!
+  "Desactiva o reactiva una cuenta sin borrar sus pedidos ni su historial (users:manage). Al desactivar, revoca todas sus sesiones y sus refresh tokens."
+  setUserActive(userId: ID!, active: Boolean!): User!
   "Asigna una sucursal al personal (WORKS_AT) y revoca sus sesiones y refresh tokens (users:manage)."
   assignUserToStore(userId: ID!, storeId: ID!): Access!
   removeUserFromStore(userId: ID!, storeId: ID!): Access!
