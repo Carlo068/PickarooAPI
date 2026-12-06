@@ -445,8 +445,10 @@ export function startStack(config, log = console.log) {
       SCYLLADB_KEYSPACE: config.scyllaKeyspace,
     });
     await Promise.all([
-      waitForLine(api, /Seed OK/, 90_000),
-      waitForLine(audit, /Consumiendo la cola/, 90_000),
+      // CI's shared runners can take over a minute to finish the Neo4j seed and
+      // Scylla startup after the TCP ports become reachable.
+      waitForLine(api, /Seed OK/, 180_000),
+      waitForLine(audit, /Consumiendo la cola/, 180_000),
     ]);
     launch('gateway', 'gateway/index.js', {});
     await waitForGateway(60_000);
