@@ -293,7 +293,7 @@ describe('requiredOrderPermission', () => {
 
 describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
   const STORE = 'S1';
-  const orderOf = (mode, over = {}) => ({ id: 'O1', userId: 'cliente', storeId: STORE, mode, ...over });
+  const orderOf = (mode, over = {}) => ({ id: 'O1', userId: 'cliente', storeId: STORE, mode, status: 'PENDING', ...over });
 
   // Quién puede, según la tabla del README, para cada destino y modo.
   // prepare: STAFF, MANAGER, OWNER, ADMIN. deliver: DELIVERY, ADMIN.
@@ -343,6 +343,16 @@ describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
     const owner = accessOf('CUSTOMER', { id: 'cliente', storeIds: [] });
     for (const mode of ORDER_MODES) assert.equal(canChangeOrderStatus(owner, orderOf(mode), 'CANCELLED'), true);
   });
+  test('el cliente dueño solo puede cancelar mientras la orden sigue PENDING', () => {
+    const owner = accessOf('CUSTOMER', { id: 'cliente', storeIds: [] });
+    for (const status of ORDER_STATUSES.filter(status => status !== 'PENDING')) {
+      for (const mode of ORDER_MODES) {
+        assert.deepEqual(orderStatusDenial(owner, orderOf(mode, { status }), 'CANCELLED'), {
+          reason: 'ORDER_STATUS_CHANGE_DENIED', status: 'CANCELLED',
+        }, `${status} (${mode})`);
+      }
+    }
+  });
   test('el dueño NO puede mover su orden a ningún otro estado', () => {
     const owner = accessOf('CUSTOMER', { id: 'cliente', storeIds: [] });
     for (const to of ORDER_STATUSES.filter(s => s !== 'CANCELLED')) {
@@ -354,9 +364,10 @@ describe('canChangeOrderStatus (README: Reglas de órdenes)', () => {
     assert.equal(canChangeOrderStatus({ permissions: [], storeIds: [] }, orderOf('PICKUP', { userId: undefined }), 'CANCELLED'), false);
     assert.equal(canChangeOrderStatus({ id: null, permissions: [], storeIds: [] }, orderOf('PICKUP', { userId: null }), 'CANCELLED'), false);
   });
-  test('personal que además es dueño de una orden de otra sucursal sí puede cancelarla (como cliente)', () => {
+  test('personal dueño de una orden de otra sucursal solo puede cancelarla mientras sigue PENDING', () => {
     const staff = accessOf('STAFF', { id: 'cliente', storeIds: ['OTRA'] });
     assert.equal(canChangeOrderStatus(staff, orderOf('PICKUP'), 'CANCELLED'), true);
+    assert.equal(canChangeOrderStatus(staff, orderOf('PICKUP', { status: 'CONFIRMED' }), 'CANCELLED'), false);
     assert.equal(canChangeOrderStatus(staff, orderOf('PICKUP'), 'CONFIRMED'), false);
   });
   test('DELIVERY (repartidor) no puede cancelar ni confirmar; MANAGER no puede repartir', () => {
@@ -501,9 +512,9 @@ describe('asignación del repartidor (orderStatusDenial)', () => {
       for (const [status, to] of ROUTE) assert.deepEqual(orderStatusDenial(who, delivery({ status }), to), { reason: 'ORDER_STATUS_CHANGE_DENIED', status: to });
     }
   });
-  test('cancelar no depende del repartidor: el dueño o orders:prepare; el repartidor asignado no', () => {
+  test('cancelar una orden aceptada corresponde al personal autorizado, no al cliente ni al repartidor', () => {
     for (const status of ['READY', 'IN_DELIVERY']) {
-      assert.equal(orderStatusDenial(accessOf('CUSTOMER', { id: 'cliente', storeIds: [] }), delivery({ status }), 'CANCELLED'), null);
+      assert.deepEqual(orderStatusDenial(accessOf('CUSTOMER', { id: 'cliente', storeIds: [] }), delivery({ status }), 'CANCELLED'), { reason: 'ORDER_STATUS_CHANGE_DENIED', status: 'CANCELLED' });
       assert.equal(orderStatusDenial(staff, delivery({ status }), 'CANCELLED'), null);
       assert.deepEqual(orderStatusDenial(driver, delivery({ status }), 'CANCELLED'), { reason: 'ORDER_STATUS_CHANGE_DENIED', status: 'CANCELLED' });
     }
