@@ -26,6 +26,69 @@ test('products list the seed catalog with effectivePrice (15% on Plátano)', asy
   assert.equal(arrachera.effectivePrice, arrachera.price);
 });
 
+test('storeCatalog returns one store-scoped page with scheduled, priority-ordered groups', async () => {
+  const store = await seedStore();
+  const product = await newProduct({ storeId: store.id });
+  const admin = await tokenOf('ADMIN');
+  const now = Date.now();
+  const createGroup = async (name, priority, sortOrder, startsAt, endsAt) => {
+    const { createCommercialCollection } = await ok(
+      `mutation($input: CommercialCollectionInput!) { createCommercialCollection(input: $input) { id } }`,
+      { input: {
+        name, slug: `catalog-v3-${name.toLowerCase().replaceAll(' ', '-')}-${now}-${sortOrder}`,
+        storeId: store.id, rule: 'CURATED', productIds: [product.id],
+        imageUrl: 'https://example.test/catalog.webp', imageAlt: name,
+        priority, sortOrder, startsAt, endsAt,
+      } }, admin,
+    );
+    return createCommercialCollection.id;
+  };
+  const currentStart = new Date(now - 60_000).toISOString();
+  const currentEnd = new Date(now + 60_000).toISOString();
+  const lowerPosition = await createGroup('Group lower position', 30, 2, currentStart, currentEnd);
+  const higherPosition = await createGroup('Group higher position', 30, 8, currentStart, currentEnd);
+  const higherPriority = await createGroup('Group higher priority', 60, 50, null, null);
+  const future = await createGroup('Group future', 100, 0, new Date(now + 60_000).toISOString(), null);
+  const expired = await createGroup('Group expired', 100, 1, null, new Date(now).toISOString());
+
+  const { storeCatalog } = await ok(`query($s: ID!, $limit: Int!, $offset: Int!) {
+    storeCatalog(storeId: $s, limit: $limit, offset: $offset) {
+      store { id name }
+      categories { id name }
+      groups { id name priority position startsAt endsAt productIds }
+      products { id name store { id } }
+      packages { id }
+      portfolios { id }
+      banners { id slot }
+      hasMoreProducts
+    }
+  }`, { s: store.id, limit: 100, offset: 0 });
+
+  assert.equal(storeCatalog.store.id, store.id);
+  assert.ok(storeCatalog.categories.length > 0);
+  assert.ok(storeCatalog.products.every(item => item.store.id === store.id));
+  assert.equal(storeCatalog.hasMoreProducts, false);
+  const groupIds = storeCatalog.groups.map(group => group.id);
+  assert.ok(groupIds.includes(higherPriority));
+  assert.ok(groupIds.includes(lowerPosition));
+  assert.ok(groupIds.includes(higherPosition));
+  assert.ok(!groupIds.includes(future));
+  assert.ok(!groupIds.includes(expired));
+  assert.ok(groupIds.indexOf(higherPriority) < groupIds.indexOf(lowerPosition));
+  assert.ok(groupIds.indexOf(lowerPosition) < groupIds.indexOf(higherPosition));
+
+  const { storefrontContent } = await ok(`query($s: ID!) {
+    storefrontContent(storeId: $s) { collections { id sortOrder priority } }
+  }`, { s: store.id });
+  const legacyOrder = storefrontContent.collections.map(item => item.id);
+  assert.ok(legacyOrder.indexOf(lowerPosition) < legacyOrder.indexOf(higherPosition));
+  assert.ok(legacyOrder.indexOf(higherPosition) < legacyOrder.indexOf(higherPriority));
+
+  const firstPage = await ok(`query($s: ID!) { storeCatalog(storeId: $s, limit: 1) { products { id } hasMoreProducts } }`, { s: store.id });
+  assert.equal(firstPage.storeCatalog.products.length, 1);
+  assert.equal(firstPage.storeCatalog.hasMoreProducts, true);
+});
+
 test('effectivePrice applies the best current discount and ignores future ones', async () => {
   const product = await newProduct({ price: 250 });
   const ADD = `mutation($id: ID!, $input: DiscountInput!) { addProductDiscount(productId: $id, input: $input) { ${PRODUCT_FIELDS} discounts { percent isCurrent } } }`;

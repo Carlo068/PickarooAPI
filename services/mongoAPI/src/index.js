@@ -11,7 +11,7 @@ import mongoose from 'mongoose';
 import { mongoConnection } from '../../../scripts/hosted-env.mjs';
 import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.mjs';
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
-import { isInWindow, validateWindow, validateBannerTarget, sortByOrder } from './domain/promotion-content.js';
+import { isInWindow, validateWindow, validateBannerTarget, sortByOrder, activeCatalogGroups, catalogGroupView } from './domain/promotion-content.js';
 
 import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
@@ -238,6 +238,7 @@ async function requirePromotionScope(ctx, storeId) {
 async function assertPromotionWindow(input) {
   validateWindow(input.startsAt, input.endsAt);
   if (input.sortOrder != null && (!Number.isInteger(input.sortOrder) || input.sortOrder < 0)) throw new DomainError('El orden de presentación debe ser un entero no negativo.', 'INVALID_PROMOTION_ORDER');
+  if (input.priority != null && !Number.isInteger(input.priority)) throw new DomainError('La prioridad debe ser un número entero.', 'INVALID_PROMOTION_ORDER');
   if (input.rule === 'CATEGORY' && !input.categoryId) throw new DomainError('Selecciona una categoría para esta colección.', 'PROMOTION_CATEGORY_REQUIRED');
   if (input.rule === 'CURATED' && !(input.productIds?.length)) throw new DomainError('Agrega al menos un producto a la colección.', 'PROMOTION_PRODUCTS_REQUIRED');
   if ((input.productIds?.length ?? 0) > 100) throw new DomainError('Una colección admite hasta 100 productos seleccionados.', 'PROMOTION_PRODUCT_LIMIT');
@@ -370,6 +371,51 @@ async function storeNames(ids) {
   const valid = uniq(ids.filter(Boolean));
   const docs = valid.length ? await Store.find({ _id: { $in: valid.map(oid) } }).select('name') : [];
   return new Map(docs.map(d => [String(d._id), d.name]));
+}
+
+async function storefrontContentFor(storeId, now = new Date(), { prioritizeCollections = false } = {}) {
+  const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).select('isActive') : null;
+  if (!store?.isActive) throw notFound('ACTIVE_STORE', storeId);
+  const collectionSort = prioritizeCollections
+    ? { priority: -1, sortOrder: 1, _id: 1 }
+    : { sortOrder: 1, _id: 1 };
+  const [globalBanners, storeBanners, globalCollections, storeCollections, globalPortfolios, storePortfolios] = await Promise.all([
+    HomeBanner.find({ storeId: null, ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(),
+    HomeBanner.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(),
+    CommercialCollection.find({ storeId: null, ...inWindowFilter(now) }).sort(collectionSort).limit(50).exec(),
+    CommercialCollection.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort(collectionSort).limit(50).exec(),
+    Portfolio.find({ storeId: null, ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
+    Portfolio.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
+  ]);
+  const bannersBySlot = new Map(globalBanners.filter(b => isInWindow(b, now)).map(b => [b.slot, b]));
+  for (const banner of storeBanners.filter(item => isInWindow(item, now))) bannersBySlot.set(banner.slot, banner);
+  const mergeBySlug = (globalItems, localItems) => {
+    const merged = new Map(globalItems.filter(item => isInWindow(item, now)).map(item => [item.slug, item]));
+    for (const item of localItems.filter(entry => isInWindow(entry, now))) merged.set(item.slug, item);
+    return [...merged.values()];
+  };
+  const collections = mergeBySlug(globalCollections, storeCollections);
+  if (prioritizeCollections) {
+    collections.sort((a, b) =>
+      (Number(b.priority) || 0) - (Number(a.priority) || 0) || a.sortOrder - b.sortOrder || String(a._id).localeCompare(String(b._id))
+    );
+  } else {
+    collections.splice(0, collections.length, ...sortByOrder(collections));
+  }
+  const collectionIds = new Set(collections.map(item => String(item._id)));
+  const portfolios = sortByOrder(mergeBySlug(globalPortfolios, storePortfolios)
+    .filter(item => collectionIds.has(String(item.collectionId)))).slice(0, 12);
+  const productTargetIds = [...bannersBySlot.values()].filter(item => item.productId).map(item => item.productId);
+  const availableProductTargets = new Set((productTargetIds.length
+    ? await Product.find({ _id: { $in: productTargetIds }, storeId: oid(storeId), isActive: true, stock: { $gt: 0 } }).select('_id').lean()
+    : []).map(item => String(item._id)));
+  const banners = [];
+  for (const banner of bannersBySlot.values()) {
+    if (banner.collectionId && !collectionIds.has(String(banner.collectionId))) continue;
+    if (banner.productId && !availableProductTargets.has(String(banner.productId))) continue;
+    banners.push(banner);
+  }
+  return { banners: banners.sort((a, b) => a.slot - b.slot).slice(0, 5), collections: collections.slice(0, 12), portfolios };
 }
 
 // Refleja la sucursal en Neo4j (el alcance del personal se define con WORKS_AT).
@@ -981,36 +1027,36 @@ const resolvers = {
       return Store.findById(id).exec();
     },
 
-    storefrontContent: async (_, { storeId }) => {
-      const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).select('isActive') : null;
-      if (!store?.isActive) throw notFound('ACTIVE_STORE', storeId);
+    storeCatalog: async (_, { storeId, limit, offset }, ctx) => {
+      const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).exec() : null;
+      if (!store?.isActive || !storeVisible(ctx, store)) throw notFound('ACTIVE_STORE', storeId);
+
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 48, 100));
+      const safeOffset = Math.max(0, Math.min(Number(offset) || 0, 10000));
       const now = new Date();
-      const [globalBanners, storeBanners, globalCollections, storeCollections, globalPortfolios, storePortfolios] = await Promise.all([
-        HomeBanner.find({ storeId: null, ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(), HomeBanner.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ slot: 1 }).limit(5).exec(),
-        CommercialCollection.find({ storeId: null, ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(), CommercialCollection.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
-        Portfolio.find({ storeId: null, ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(), Portfolio.find({ storeId: oid(storeId), ...inWindowFilter(now) }).sort({ sortOrder: 1, _id: 1 }).limit(50).exec(),
+      const productFilter = storeFilterOf(ctx, store, true);
+      const [productDocs, packageDocs, categoryIds, storefrontContent] = await Promise.all([
+        Product.find(productFilter ?? { _id: { $in: [] } }).sort({ name: 1 }).skip(safeOffset).limit(safeLimit + 1).exec(),
+        Package.find(storeFilterOf(ctx, store, true) ?? { _id: { $in: [] } }).sort({ name: 1 }).limit(100).exec(),
+        Product.distinct('categoryId', { storeId: store._id, isActive: true }),
+        storefrontContentFor(storeId, now, { prioritizeCollections: true }),
       ]);
-      const bannersBySlot = new Map(globalBanners.filter(b => isInWindow(b, now)).map(b => [b.slot, b]));
-      for (const b of storeBanners.filter(item => isInWindow(item, now))) bannersBySlot.set(b.slot, b);
-      const mergeBySlug = (globalItems, localItems) => {
-        const merged = new Map(globalItems.filter(item => isInWindow(item, now)).map(item => [item.slug, item]));
-        for (const item of localItems.filter(entry => isInWindow(entry, now))) merged.set(item.slug, item);
-        return sortByOrder([...merged.values()]);
+      const groups = activeCatalogGroups(storefrontContent.collections.map(catalogGroupView), now).slice(0, 12);
+      const hasMoreProducts = productDocs.length > safeLimit;
+
+      return {
+        store,
+        categories: Category.find({ _id: { $in: categoryIds } }).sort({ sortOrder: 1, name: 1 }).exec(),
+        groups,
+        products: productDocs.slice(0, safeLimit),
+        packages: packageDocs,
+        portfolios: storefrontContent.portfolios,
+        banners: storefrontContent.banners,
+        hasMoreProducts,
       };
-      const allCollections = mergeBySlug(globalCollections, storeCollections);
-      const collectionIds = new Set(allCollections.map(item => String(item._id)));
-      const allPortfolios = mergeBySlug(globalPortfolios, storePortfolios);
-      const portfolios = allPortfolios.filter(item => collectionIds.has(String(item.collectionId))).slice(0, 12);
-      const productTargetIds = [...bannersBySlot.values()].filter(item => item.productId).map(item => item.productId);
-      const availableProductTargets = new Set((productTargetIds.length ? await Product.find({ _id: { $in: productTargetIds }, storeId: oid(storeId), isActive: true, stock: { $gt: 0 } }).select('_id').lean() : []).map(item => String(item._id)));
-      const eligibleBanners = [];
-      for (const banner of bannersBySlot.values()) {
-        if (banner.collectionId && !collectionIds.has(String(banner.collectionId))) continue;
-        if (banner.productId && !availableProductTargets.has(String(banner.productId))) continue;
-        eligibleBanners.push(banner);
-      }
-      return { banners: eligibleBanners.sort((a, b) => a.slot - b.slot).slice(0, 5), collections: allCollections.slice(0, 12), portfolios };
     },
+
+    storefrontContent: async (_, { storeId }) => storefrontContentFor(storeId),
     commercialCollections: async (_, { storeId, activeOnly }, ctx) => {
       await requirePromotionScope(ctx, storeId);
       const scope = storeId == null ? { storeId: null } : { storeId: oid(storeId) };
