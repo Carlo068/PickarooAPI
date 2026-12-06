@@ -335,7 +335,7 @@ Permisos por operación (errores `UNAUTHENTICATED` sin sesión y `FORBIDDEN` sin
 |---|---|
 | Público | `registerCustomer` (siempre `CUSTOMER`), `resendCustomerVerification`, `verifyCustomerEmail`, `login`, `refreshToken`, `categories`, `category`, `products`, `product`, `packages`, `package`, `stores`, `store`, `quoteOrder` |
 | Sesión iniciada | `me`, `myAccess`, `myMenu`, `canAccessRoute`, `logout`, `logoutAllDevices`, `cart`, `addToCart`, `setCartItemQuantity`, `removeFromCart`, `clearCart`, `checkoutCart`, `recentOrders` |
-| Dueño o `users:manage` | `user`, `addUserAddress`, `setDefaultAddress`, `removeUserAddress`, `createOrder`, `shoppingLists`, `shoppingList`, `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
+| Dueño o `users:manage` | `user`, `addUserAddress`, `updateUserAddress`, `setDefaultAddress`, `removeUserAddress`, `createOrder`, `shoppingLists`, `shoppingList`, `createShoppingList`, `addItemToShoppingList`, `removeItemFromShoppingList`, `deleteShoppingList` |
 | Dueño o personal de la sucursal | `order`, `orderByNumber`, `orders` (cliente: las suyas; personal de mostrador: las de sus sucursales; repartidor: las disponibles para aceptar de sus sucursales y las asignadas a él), `cancelOrder`, `updateOrderStatus` (según la tabla anterior), `driverLocation` (quien puede ver la orden: su cliente, el personal de la sucursal, su repartidor asignado y ADMIN) |
 | `orders:deliver` (sucursales del alcance) | `availableDeliveries`, `acceptDelivery`, `myDeliveries`, `currentDelivery` |
 | Repartidor asignado, `orders:prepare` en la sucursal o ADMIN | `releaseDelivery` |
@@ -815,7 +815,7 @@ El SDL es la referencia completa de argumentos y tipos. Las operaciones se organ
 | Área | Queries | Mutations |
 |---|---|---|
 | Sesión | `me`, `myAccess`, `myMenu`, `canAccessRoute` | `login`, `logout` |
-| Usuarios | `users`, `user` | `createUser`, `addUserAddress`, `setDefaultAddress`, `removeUserAddress` |
+| Usuarios | `users`, `user` | `createUser`, `addUserAddress`, `updateUserAddress`, `setDefaultAddress`, `removeUserAddress` |
 | Categorías | `categories`, `category` | `createCategory` |
 | Productos | `products`, `product` | `createProduct`, `updateProduct`, `setProductActive`, `setProductStock` |
 | Paquetes | `packages`, `package` | `createPackage`, `updatePackage`, `setPackageActive` |
