@@ -637,6 +637,25 @@ enum OrderMode {
   DELIVERY
 }
 
+"""
+A customer-visible order status change. Read markers are kept by each client.
+"""
+type OrderNotification {
+  id: ID!
+  orderId: ID!
+  orderNumber: String!
+  storeName: String
+  mode: OrderMode!
+  status: OrderStatus!
+  occurredAt: DateTime!
+}
+
+"""A page of the signed-in user's order status changes, newest first."""
+type OrderNotificationPage {
+  items: [OrderNotification!]!
+  nextCursor: String
+}
+
 """Previsualización de precios de un carrito antes de confirmar la orden."""
 type OrderQuote {
   mode: OrderMode!
@@ -976,6 +995,11 @@ type Query {
   Cliente: las suyas. Personal: las de sus sucursales (repartidor: las disponibles para aceptar más las asignadas a él). ADMIN: todas.
   """
   orders(userId: ID, storeId: ID, status: OrderStatus, limit: Int = 20, offset: Int = 0): [Order!]!
+
+  """
+  Status changes for the authenticated account's own orders; no user ID is accepted.
+  """
+  myOrderNotifications(after: String, since: DateTime, limit: Int = 20): OrderNotificationPage!
   order(id: ID!): Order
   orderByNumber(number: String!): Order
 

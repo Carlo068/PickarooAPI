@@ -59,6 +59,8 @@ order.pre('validate', function () {
   if (this.mode === 'DELIVERY' && !this.deliveryAddress) this.invalidate('deliveryAddress', 'Una orden a domicilio necesita una dirección.');
 });
 order.index({ userId: 1, createdAt: -1 });
+// Customer notification history is filtered by owner and transition timestamp.
+order.index({ userId: 1, 'statusHistory.at': -1 });
 order.index({ status: 1, createdAt: -1 });
 order.index({ storeId: 1, status: 1 });
 order.index({ userId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
