@@ -348,6 +348,24 @@ test('myDeliveries and currentDelivery', async () => {
   await forbidden('PERMISSION_REQUIRED', CURRENT, {}, customer.token);
 });
 
+test('myDeliveryEarnings sums rounded cents for delivered orders only and is scoped to the signed-in driver', async () => {
+  const store = await newStore({ deliveryFee: 2.35 });
+  const driver = await newDriver(store.id);
+  const otherDriver = await newDriver(store.id);
+  const delivered = await deliveryOrder({ storeId: store.id });
+  await acceptDelivery(delivered.id, driver.token);
+  await moveOrder(delivered.id, ['IN_DELIVERY', 'DELIVERED'], driver.token);
+
+  const cancelled = await deliveryOrder({ storeId: store.id });
+  await acceptDelivery(cancelled.id, driver.token);
+  await ok(CANCEL, { id: cancelled.id }, await tokenOf('ADMIN'));
+
+  const query = '{ myDeliveryEarnings { deliveredCount totalCents } }';
+  assert.deepEqual((await ok(query, {}, driver.token)).myDeliveryEarnings, { deliveredCount: 1, totalCents: 235 });
+  assert.deepEqual((await ok(query, {}, otherDriver.token)).myDeliveryEarnings, { deliveredCount: 0, totalCents: 0 });
+  await forbidden('PERMISSION_REQUIRED', query, {}, (await newCustomer()).token);
+});
+
 test('the DELIVERY role sees in `orders` only the available orders of its stores plus its own', async () => {
   const store = await newStore();
   const driver = await newDriver(store.id);

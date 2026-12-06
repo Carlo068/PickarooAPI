@@ -368,6 +368,12 @@ type OrderNotificationPage {
   nextCursor: String
 }
 
+"Resumen de entregas completadas del repartidor autenticado, en centavos enteros."
+type DriverEarnings {
+  deliveredCount: Int!
+  totalCents: Int!
+}
+
 "Repartidor de una orden: solo id y nombre (el cliente no ve su correo ni su rol)."
 type OrderDriver {
   id: ID!
@@ -822,6 +828,8 @@ type Query {
   availableDeliveries(storeId: ID, limit: Int = 20, offset: Int = 0): [Order!]!
   "Entregas del repartidor autenticado (orders:deliver). active: true, la activa (READY o IN_DELIVERY asignada a él); false, las entregadas y canceladas, la más reciente primero."
   myDeliveries(active: Boolean = false, limit: Int = 20, offset: Int = 0): [Order!]!
+  "Resumen global de ganancias de entregas completadas del repartidor autenticado; no incluye cancelaciones ni acepta userId."
+  myDeliveryEarnings: DriverEarnings!
   "La entrega activa del repartidor autenticado, o null (orders:deliver)."
   currentDelivery: Order
   "Última posición del repartidor de una orden en camino, para quien puede ver la orden (su cliente, el personal de la sucursal, su repartidor asignado, ADMIN; si no, FORBIDDEN ORDER_VIEW_DENIED). Null si la orden no existe, no es DELIVERY en IN_DELIVERY, o no hay punto vigente (aún no se reportó o venció su TTL). Solo coordenadas y tiempos. Si Redis falla a mitad de la consulta, SERVICE_UNAVAILABLE (service LOCATION); con Redis caído por completo la sesión no se puede verificar y llega UNAUTHENTICATED."
