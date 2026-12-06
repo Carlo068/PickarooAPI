@@ -1,6 +1,6 @@
 // ============================================================
-// Telemetría de seguridad: los cuatro eventos de la cola "eventos-seguridad"
-//   LOGIN_FAILED, LOGIN_SUCCESS, USER_REGISTERED, ROLE_CHANGED
+// Telemetría de seguridad de la cola "eventos-seguridad" (login, cuentas,
+// cambios de rol y recuperación de contraseña).
 //
 // Cada fábrica recibe solo lo que el evento necesita y devuelve el argumento de
 // emitEvent. Ninguna recibe la contraseña, el hash, el JWT ni el refresh token
@@ -55,6 +55,30 @@ export function roleChangedEvent({ previous, role }) {
   return {
     type: 'ROLE_CHANGED', category: CATEGORIES.ADMIN,
     reason: `Rol ${previous ?? '—'} → ${role}`, metadata: { from: previous, to: role },
+  };
+}
+
+// Recovery requests intentionally have no account identifier or email in the
+// event: the same event shape is emitted for known, unknown and throttled input.
+export function passwordRecoveryRequestedEvent() {
+  return {
+    type: 'PASSWORD_RECOVERY_REQUESTED', category: CATEGORIES.SECURITY,
+    reason: 'Solicitud de recuperación procesada.',
+  };
+}
+
+export function passwordRecoveryFailedEvent() {
+  return {
+    type: 'PASSWORD_RECOVERY_FAILED', category: CATEGORIES.SECURITY, success: false,
+    reason: 'Solicitud de cambio de credencial no completada.',
+  };
+}
+
+export function passwordRecoveryCompletedEvent({ user }) {
+  return {
+    type: 'PASSWORD_RECOVERY_COMPLETED', category: CATEGORIES.SECURITY,
+    actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id,
+    reason: 'Contraseña recuperada; sesiones anteriores revocadas.',
   };
 }
 

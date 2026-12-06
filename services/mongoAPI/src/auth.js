@@ -54,7 +54,7 @@ import {
   generateGraceNonce, successorRefreshToken, newGraceRecord, parseGraceRecord, refreshUnavailableService,
 } from './domain/refresh-tokens.js';
 import { createRefreshStore, withSessionErrors, guardSessions, sessionsUnavailable } from './infrastructure/refresh-store.js';
-import { activeSessionForUser, inactiveUserKey, parseSession, SESSION_PREFIX, sessionKey, userSessionsKey } from './infrastructure/session-access.js';
+import { activeSessionForUser, inactiveUserKey, passwordResetPendingKey, parseSession, SESSION_PREFIX, sessionKey, userSessionsKey } from './infrastructure/session-access.js';
 import { withRedisLeaseLock } from './infrastructure/redis-lease-lock.js';
 
 const SESSION_TTL_SECONDS = parseInt(process.env.JWT_TTL_SECONDS) || 3600;
@@ -69,12 +69,12 @@ if (!JWT_SECRET) {
 
 const ADMIN_LIFECYCLE_LOCK = 'lock:user-admin-lifecycle';
 
-async function withLifecycleLock(redisClient, key, work) {
-  return withRedisLeaseLock(redisClient, key, work);
+async function withLifecycleLock(redisClient, key, work, options) {
+  return withRedisLeaseLock(redisClient, key, work, options);
 }
 
 const withAdminLifecycleLock = (redisClient, work) => withLifecycleLock(redisClient, ADMIN_LIFECYCLE_LOCK, work);
-const withUserLifecycleLock = (redisClient, userId, work) => withLifecycleLock(redisClient, `lock:user-auth:${userId}`, work);
+export const withUserLifecycleLock = (redisClient, userId, work, options) => withLifecycleLock(redisClient, `lock:user-auth:${userId}`, work, options);
 
 const refreshStoreOf = redisClient => withSessionErrors(createRefreshStore(redisClient, {
   ttlSeconds: REFRESH_TTL_SECONDS, graceSeconds: REFRESH_GRACE_SECONDS, sessionPrefix: SESSION_PREFIX, userSessionsKey,
@@ -447,6 +447,12 @@ export const createAuthResolvers = redisClient => {
         // que compitió con la desactivación no puede crear una sesión después de revocarla.
         return withUserLifecycleLock(redisClient, candidate._id, async () => {
           const user = await User.findById(candidate._id).select('+passwordHash');
+          try {
+            if (await redisClient.get(passwordResetPendingKey(candidate._id))) throw sessionsUnavailable();
+          } catch (error) {
+            if (error?.extensions?.code === 'SERVICE_UNAVAILABLE') throw error;
+            throw sessionsUnavailable();
+          }
           const valid = verifyPassword(input.password, user?.passwordHash);
           let accountDisabled = false;
           if (user?.isActive) {
@@ -499,6 +505,12 @@ export const createAuthResolvers = redisClient => {
           if (!isRefreshRecordLive(currentRecord)) return redeemSpent(ctx, token, current);
 
           const user = await User.findById(currentRecord.userId);
+          try {
+            if (await redisClient.get(passwordResetPendingKey(currentRecord.userId))) throw sessionsUnavailable();
+          } catch (error) {
+            if (error?.extensions?.code === 'SERVICE_UNAVAILABLE') throw error;
+            throw sessionsUnavailable();
+          }
           let accountDisabled = false;
           if (user?.isActive) {
             try {

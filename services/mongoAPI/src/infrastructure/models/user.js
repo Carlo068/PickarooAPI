@@ -15,6 +15,8 @@ const user = main({
   pendingEmail: { type: String, lowercase: true, trim: true, maxlength: 255 },
   emailVerificationTokenHash: { type: String, select: false },
   emailVerificationExpiresAt: { type: Date, select: false },
+  passwordResetTokenHash: { type: String, select: false },
+  passwordResetExpiresAt: { type: Date, select: false },
   email: { ...text(255), lowercase: true, match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Correo con formato inválido.'] },
   passwordHash: { type: String, select: false, maxlength: 255 },
   avatarUrl: optionalText(500),
@@ -24,6 +26,7 @@ const user = main({
   defaultAddressId: { type: Schema.Types.ObjectId, default: null },
 });
 user.index({ email: 1 }, { unique: true });
+user.index({ passwordResetTokenHash: 1 }, { unique: true, sparse: true });
 user.pre('validate', function () {
   if (this.defaultAddressId && !this.addresses.id(this.defaultAddressId)) {
     this.invalidate('defaultAddressId', 'La dirección predeterminada no pertenece al usuario.');

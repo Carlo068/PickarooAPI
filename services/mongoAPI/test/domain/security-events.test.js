@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { buildEventMessage, scrubMetadata, scrubText, isSensitiveKey, REDACTED } from '../../src/infrastructure/events.js';
 import {
   loginFailedEvent, loginSuccessEvent, userRegisteredEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH,
+  passwordRecoveryRequestedEvent, passwordRecoveryFailedEvent, passwordRecoveryCompletedEvent,
 } from '../../src/infrastructure/security-events.js';
 import { hashPassword } from '../../src/infrastructure/passwords.js';
 
@@ -164,6 +165,20 @@ describe('los cuatro eventos de seguridad', () => {
     assert.equal(message.targetId, 'store-1');
     assert.deepEqual(message.metadata, { storeId: 'store-1', store: 'Centro', userId: 'owner-2', previousOwnerIds: ['owner-1'] });
   });
+});
+
+test('password recovery audit events never include raw email, token, or password', () => {
+  const requested = buildEventMessage(passwordRecoveryRequestedEvent(), ctx);
+  const failed = buildEventMessage(passwordRecoveryFailedEvent(), ctx);
+  const completed = buildEventMessage(passwordRecoveryCompletedEvent({ user: { _id: 'u1', role: 'CUSTOMER' } }), ctx);
+  assert.equal(requested.type, 'PASSWORD_RECOVERY_REQUESTED');
+  assert.equal(failed.type, 'PASSWORD_RECOVERY_FAILED');
+  assert.equal(completed.type, 'PASSWORD_RECOVERY_COMPLETED');
+  assert.equal(requested.actorId, 'ANONYMOUS');
+  for (const event of [requested, failed, completed]) {
+    const serialized = JSON.stringify(event);
+    assert.doesNotMatch(serialized, /customer@example\.com|raw-token|plaintext-password/);
+  }
 });
 
 describe('texto hostil', () => {
