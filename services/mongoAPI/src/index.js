@@ -46,6 +46,7 @@ import { DomainError, notFoundError } from './domain/errors.js';
 import { generatePickupSlots, validatePickupConfig } from './domain/pickup-slots.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
 import { buildOrderNotificationPipeline, decodeOrderNotificationCursor, encodeOrderNotificationCursor } from './domain/order-notifications.js';
+import { addUserAddress, updateUserAddress, setDefaultUserAddress, removeUserAddress } from './domain/user-addresses.js';
 import { formatApiError } from './infrastructure/format-error.js';
 import { redisClient, initRedis } from './infrastructure/redis-om.js';
 import { getProduct, invalidateProducts, getUser, cacheUser, userView } from './infrastructure/entity-cache.js';
@@ -1539,19 +1540,24 @@ const resolvers = {
       requireSelfOrPermission(ctx, userId);
       const user = await User.findById(userId);
       if (!user) throw notFound('USER', userId);
-      const { isDefault, ...data } = address;
-      user.addresses.push(data);
-      const added = user.addresses[user.addresses.length - 1];
-      if (isDefault || !user.defaultAddressId) user.defaultAddressId = added._id;
+      addUserAddress(user, address);
       await user.save();
+      return cacheUser(user);
+    },
+    updateUserAddress: async (_, { userId, addressId, address }, ctx) => {
+      requireSelfOrPermission(ctx, userId);
+      const user = await User.findById(userId);
+      if (!user) throw notFound('USER', userId);
+      updateUserAddress(user, addressId, address);
+      await user.save();
+      emitEvent({ type: 'CUSTOMER_ADDRESS_UPDATED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: ctx.currentUser?.role, targetType: 'USER', targetId: user._id }, ctx);
       return cacheUser(user);
     },
     setDefaultAddress: async (_, { userId, addressId }, ctx) => {
       requireSelfOrPermission(ctx, userId);
       const user = await User.findById(userId);
       if (!user) throw notFound('USER', userId);
-      if (!user.addresses.id(addressId)) throw notFound('ADDRESS', addressId);
-      user.defaultAddressId = addressId;
+      setDefaultUserAddress(user, addressId);
       await user.save();
       return cacheUser(user);
     },
@@ -1559,10 +1565,7 @@ const resolvers = {
       requireSelfOrPermission(ctx, userId);
       const user = await User.findById(userId);
       if (!user) throw notFound('USER', userId);
-      const address = user.addresses.id(addressId);
-      if (!address) throw notFound('ADDRESS', addressId);
-      address.deleteOne();
-      if (sameId(user.defaultAddressId, addressId)) user.defaultAddressId = user.addresses[0]?._id ?? null;
+      removeUserAddress(user, addressId);
       await user.save();
       return cacheUser(user);
     },

@@ -505,6 +505,11 @@ type Mutation {
   removeStoreStaff(userId: ID!, storeId: ID!): Access!
   createUser(input: CreateUserInput!): User!
   addUserAddress(userId: ID!, address: AddressInput!): User!
+
+  """
+  Replaces a saved address belonging to the supplied user. Only the owner or users:manage may call it.
+  """
+  updateUserAddress(userId: ID!, addressId: ID!, address: AddressInput!): User!
   setDefaultAddress(userId: ID!, addressId: ID!): User!
   removeUserAddress(userId: ID!, addressId: ID!): User!
   createCategory(input: CategoryInput!): Category!

@@ -106,6 +106,7 @@ export const ERROR_CODES = {
   EMPTY_ORDER: { description: 'La orden no tiene productos.', fields: [] },
   STORE_REQUIRED: { description: 'Una orden de recogida necesita sucursal.', fields: [] },
   DELIVERY_ADDRESS_REQUIRED: { description: 'Una orden a domicilio necesita dirección de entrega.', fields: [] },
+  ADDRESS_LIMIT_REACHED: { description: 'Un usuario no puede guardar más de 25 direcciones.', fields: ['limit'] },
   USER_INACTIVE: { description: 'El usuario que compra está desactivado.', fields: [] },
   STORE_INACTIVE: { description: 'La sucursal de los artículos está desactivada.', fields: ['storeId', 'name'] },
   INVALID_PICKUP_CONFIG: { description: 'La configuración de turnos de recogida no es válida.', fields: ['field'] },
