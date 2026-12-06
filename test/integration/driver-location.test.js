@@ -258,20 +258,23 @@ test('delivering the order deletes the point: null for everyone and the Redis ke
   }
 });
 
-test('cancelling an order in transit deletes the point too (customer and staff)', async () => {
-  for (const cancelledBy of ['customer', 'staff']) {
-    const { order, customer, driver } = await deliveryOrder();
-    await reportOk(order.id, 28.6353, -106.0889, driver.token);
-    assert.equal(await redis.exists(keyOf(order.id)), 1);
+test('a customer cannot cancel an order in transit; staff cancellation deletes its point', async () => {
+  const { order, customer, driver } = await deliveryOrder();
+  await reportOk(order.id, 28.6353, -106.0889, driver.token);
+  assert.equal(await redis.exists(keyOf(order.id)), 1);
 
-    const token = cancelledBy === 'customer' ? customer.token : await tokenOf('STAFF');
-    assert.equal((await ok(CANCEL, { id: order.id }, token)).cancelOrder.status, 'CANCELLED');
-    assert.ok(await gone(order.id), `${cancelledBy}: la clave sigue en Redis`);
-    assert.equal(await locationAs(order.id, customer.token), null);
-    assert.equal(await locationAs(order.id, await tokenOf('ADMIN')), null);
-    const ext = await fails('INVALID_ORDER_STATE', REPORT, { o: order.id, lat: 28.6, lng: -106.1 }, driver.token);
-    assert.equal(ext.status, 'CANCELLED');
-  }
+  await forbidden('ORDER_CANCEL_DENIED', CANCEL, { id: order.id }, customer.token);
+  assert.equal(await redis.exists(keyOf(order.id)), 1, 'a denied cancellation must retain the location key');
+  assert.notEqual(await locationAs(order.id, customer.token), null, 'the active delivery location should remain available');
+  assert.equal((await ok('query($id: ID!) { order(id: $id) { id status } }', { id: order.id }, customer.token)).order.status, 'IN_DELIVERY');
+
+  const staffToken = await tokenOf('STAFF');
+  assert.equal((await ok(CANCEL, { id: order.id }, staffToken)).cancelOrder.status, 'CANCELLED');
+  assert.ok(await gone(order.id), 'staff cancellation should delete the location key');
+  assert.equal(await locationAs(order.id, customer.token), null);
+  assert.equal(await locationAs(order.id, await tokenOf('ADMIN')), null);
+  const ext = await fails('INVALID_ORDER_STATE', REPORT, { o: order.id, lat: 28.6, lng: -106.1 }, driver.token);
+  assert.equal(ext.status, 'CANCELLED');
 });
 
 test('a point written after the order ended (a report in flight) is never served', async () => {
