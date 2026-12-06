@@ -211,7 +211,9 @@ const isStoreCrew = (access, storeId) =>
 // repartidor anterior a esta regla. El resto del personal de la sucursal recibe
 // NOT_ASSIGNED_DRIVER (o NO_DRIVER_ASSIGNED); quien no es de la sucursal no se entera.
 export function orderStatusDenial(access, order, to) {
-  if (to === 'CANCELLED' && isOwner(access, order)) return null; // el cliente cancela la suya
+  // The customer may cancel only before the store accepts the order. The owner
+  // check must not bypass the status rule or staff permissions on later states.
+  if (to === 'CANCELLED' && isOwner(access, order) && order.status === 'PENDING') return null;
   if (isRouteStep(order, to)) {
     if (isActingDriver(access, order)) return null;
     if (!isStoreCrew(access, order.storeId)) return { reason: 'ORDER_STATUS_CHANGE_DENIED', status: to };

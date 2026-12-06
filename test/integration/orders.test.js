@@ -88,6 +88,18 @@ test('cancelling an order restores the stock, package contents included', async 
   assert.equal(await stockOf(b.id), 20);
 });
 
+test('a customer cannot cancel after the store accepts the order', async () => {
+  const customer = await newCustomer();
+  const product = await newProduct({ stock: 5 });
+  const order = await createOrder(customer, { items: [{ productId: product.id, quantity: 2 }] });
+  assert.equal(await stockOf(product.id), 3);
+  await moveOrder(order.id, ['CONFIRMED'], await tokenOf('STAFF'));
+
+  await forbidden('ORDER_CANCEL_DENIED', 'mutation($id: ID!) { cancelOrder(id: $id) { id status } }', { id: order.id }, customer.token);
+  assert.equal((await ok(ORDER, { id: order.id }, customer.token)).order.status, 'CONFIRMED');
+  assert.equal(await stockOf(product.id), 3);
+});
+
 test('a customer sees only their own orders', async () => {
   const mine = await newCustomer();
   const other = await newCustomer();
