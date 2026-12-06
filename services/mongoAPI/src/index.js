@@ -62,8 +62,10 @@ import { initEvents, emitEvent, diff, auditPlugin, CATEGORIES } from './infrastr
 import { userRegisteredEvent } from './infrastructure/security-events.js';
 import { sendTransactionalEmail } from './infrastructure/email-provider.js';
 import { buildCustomerVerificationEmail } from './infrastructure/email-template.js';
+import { buildPasswordResetEmail } from './infrastructure/password-reset-email-template.js';
+import { createPasswordRecoveryResolvers } from './infrastructure/password-recovery-resolvers.js';
 import { runMigrations } from './infrastructure/migrations.js';
-import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden } from './auth.js';
+import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
   acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial,
@@ -764,6 +766,13 @@ const DateTime = new GraphQLScalarType({
 // Resolvers
 // ------------------------------------------------------------
 const authResolvers = createAuthResolvers(redisClient); // sesión, acceso (Neo4j) y administración de roles
+const passwordRecoveryResolvers = createPasswordRecoveryResolvers({
+  User, redisClient, sendEmail: sendTransactionalEmail, buildEmail: buildPasswordResetEmail,
+  hashPassword, revokeUserSessions, withUserLifecycleLock,
+  cacheUser,
+  emitEvent,
+  securityCategory: CATEGORIES.SECURITY,
+});
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone
 // stock al cancelar). El cambio y su entrada en statusHistory son UNA escritura
@@ -1359,6 +1368,7 @@ const resolvers = {
 
   Mutation: {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
+    ...passwordRecoveryResolvers,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();

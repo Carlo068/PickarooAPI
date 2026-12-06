@@ -446,6 +446,14 @@ type Mutation {
   saveHomeBanner(input: HomeBannerInput!): HomeBanner!
   setHomeBannerActive(id: ID!, active: Boolean!): HomeBanner!
   login(input: LoginInput!): AuthPayload!
+
+  """
+  Solicita un correo para recuperar contraseña; no revela si el correo tiene cuenta.
+  """
+  requestPasswordRecovery(email: String!): PasswordRecoveryRequestResult!
+
+  """Canjea una liga de recuperación de un solo uso y cambia la contraseña."""
+  resetPassword(token: String!, newPassword: String!): Boolean!
   registerCustomer(input: CreateUserInput!): CustomerRegistrationResult!
   resendCustomerVerification(email: String!): Boolean!
   verifyCustomerEmail(token: String!): Boolean!
@@ -789,6 +797,11 @@ input PackageUpdateInput {
   imageUrl: String
   isActive: Boolean
   items: [PackageItemInput!]
+}
+
+"""Resultado neutral de una solicitud de recuperación de contraseña."""
+type PasswordRecoveryRequestResult {
+  accepted: Boolean!
 }
 
 type PickupAvailability {
