@@ -58,6 +58,7 @@ import * as rbac from './infrastructure/rbac-graph.js';
 import { initEvents, emitEvent, diff, auditPlugin, CATEGORIES } from './infrastructure/events.js';
 import { userRegisteredEvent } from './infrastructure/security-events.js';
 import { sendTransactionalEmail } from './infrastructure/email-provider.js';
+import { buildCustomerVerificationEmail } from './infrastructure/email-template.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden } from './auth.js';
 import {
@@ -1326,8 +1327,8 @@ const resolvers = {
         emailVerified: false, emailVerificationTokenHash: createHash('sha256').update(token).digest('hex'),
         emailVerificationExpiresAt: new Date(Date.now() + 30 * 60_000), passwordHash: hashPassword(input.password) }); }
       catch (error) { if (error?.code === 11000) return { accepted: true }; throw error; }
-      const verifyUrl = `${process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com'}/verify-email?token=${encodeURIComponent(token)}`;
-      await sendTransactionalEmail({ to: email, subject: 'Verifica tu cuenta Pickaroo', text: `Confirma tu correo en los próximos 30 minutos: ${verifyUrl}`, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
+      const emailContent = buildCustomerVerificationEmail(token);
+      await sendTransactionalEmail({ to: email, subject: 'Verifica tu cuenta Pickaroo', ...emailContent, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
         .catch(() => console.warn('No se pudo entregar un correo de verificación; el cliente puede solicitar un reenvío.'));
       emitEvent(userRegisteredEvent({ user, role: DEFAULT_ROLE, admin: ctx.currentUser }), ctx);
       emitEvent({ type: 'CUSTOMER_REGISTRATION_PENDING', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: DEFAULT_ROLE, targetType: 'USER', targetId: user._id }, ctx);
@@ -1342,8 +1343,8 @@ const resolvers = {
       user.emailVerificationTokenHash = createHash('sha256').update(token).digest('hex');
       user.emailVerificationExpiresAt = new Date(Date.now() + 30 * 60_000);
       await user.save();
-      const verifyUrl = `${process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com'}/verify-email?token=${encodeURIComponent(token)}`;
-      await sendTransactionalEmail({ to: user.email, subject: 'Verifica tu cuenta Pickaroo', text: `Confirma tu correo en los próximos 30 minutos: ${verifyUrl}`, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
+      const emailContent = buildCustomerVerificationEmail(token);
+      await sendTransactionalEmail({ to: user.email, subject: 'Verifica tu cuenta Pickaroo', ...emailContent, idempotencyKey: `customer-verify:${user._id}:${createHash('sha256').update(token).digest('hex')}` })
         .catch(() => console.warn('No se pudo entregar un reenvío de verificación.'));
       return true;
     },
@@ -1399,7 +1400,8 @@ const resolvers = {
       user.emailVerificationTokenHash = createHash('sha256').update(token).digest('hex');
       user.emailVerificationExpiresAt = new Date(Date.now() + 30 * 60_000);
       await user.save();
-      await sendTransactionalEmail({ to: normalized, subject: 'Confirma tu nuevo correo Pickaroo', text: `Confirma el cambio en los próximos 30 minutos: ${(process.env.CUSTOMER_WEB_URL || 'https://pickaroo.com')}/verify-email?token=${encodeURIComponent(token)}`, idempotencyKey: `customer-email:${user._id}:${createHash('sha256').update(token).digest('hex')}` });
+      const emailContent = buildCustomerVerificationEmail(token, { emailChange: true });
+      await sendTransactionalEmail({ to: normalized, subject: 'Confirma tu nuevo correo Pickaroo', ...emailContent, idempotencyKey: `customer-email:${user._id}:${createHash('sha256').update(token).digest('hex')}` });
       emitEvent({ type: 'CUSTOMER_EMAIL_CHANGE_REQUESTED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
       return true;
     },
