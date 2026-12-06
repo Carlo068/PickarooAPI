@@ -20,7 +20,6 @@ export function supervise(plan, { spawn = nodeSpawn, exit: exitProcess = process
       for (const child of children.filter(alive)) child.kill('SIGKILL');
       exit(code);
     }, forceMs);
-    timer.unref?.();
     Promise.all(pending.map(child => (alive(child) ? new Promise(resolve => child.once('exit', resolve)) : null))).then(() => {
       clearTimeout(timer);
       exit(code);
