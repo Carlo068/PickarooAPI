@@ -46,6 +46,7 @@ import { rbacService } from './infrastructure/rbac.service.js';
 import { emitEvent, requestInfo, CATEGORIES } from './infrastructure/events.js';
 import { loginFailedEvent, loginSuccessEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH } from './infrastructure/security-events.js';
 import { DEFAULT_ROLE, PERMISSIONS, hasPermission, isRole, storeStaffDenial } from './domain/access.js';
+import { assertAnotherActiveAdminRemains, assertMayDeactivateAccount, transitionAccountActive } from './domain/account-lifecycle.js';
 import { DomainError } from './domain/errors.js';
 import {
   refreshTtlSeconds, refreshGraceSeconds, generateRefreshToken, hashRefreshToken, isWellFormedRefreshToken,
@@ -53,6 +54,8 @@ import {
   generateGraceNonce, successorRefreshToken, newGraceRecord, parseGraceRecord, refreshUnavailableService,
 } from './domain/refresh-tokens.js';
 import { createRefreshStore, withSessionErrors, guardSessions, sessionsUnavailable } from './infrastructure/refresh-store.js';
+import { activeSessionForUser, inactiveUserKey, parseSession, SESSION_PREFIX, sessionKey, userSessionsKey } from './infrastructure/session-access.js';
+import { withRedisLeaseLock } from './infrastructure/redis-lease-lock.js';
 
 const SESSION_TTL_SECONDS = parseInt(process.env.JWT_TTL_SECONDS) || 3600;
 const REFRESH_TTL_SECONDS = refreshTtlSeconds(process.env.REFRESH_TTL_SECONDS);
@@ -64,9 +67,14 @@ if (!JWT_SECRET) {
   console.warn('⚠️  JWT_SECRET no está definido: se usa un secreto aleatorio y los tokens no sobreviven a un reinicio.');
 }
 
-const SESSION_PREFIX = 'session:';
-const sessionKey = jti => `${SESSION_PREFIX}${jti}`;
-const userSessionsKey = userId => `user:${userId}:sessions`;
+const ADMIN_LIFECYCLE_LOCK = 'lock:user-admin-lifecycle';
+
+async function withLifecycleLock(redisClient, key, work) {
+  return withRedisLeaseLock(redisClient, key, work);
+}
+
+const withAdminLifecycleLock = (redisClient, work) => withLifecycleLock(redisClient, ADMIN_LIFECYCLE_LOCK, work);
+const withUserLifecycleLock = (redisClient, userId, work) => withLifecycleLock(redisClient, `lock:user-auth:${userId}`, work);
 
 const refreshStoreOf = redisClient => withSessionErrors(createRefreshStore(redisClient, {
   ttlSeconds: REFRESH_TTL_SECONDS, graceSeconds: REFRESH_GRACE_SECONDS, sessionPrefix: SESSION_PREFIX, userSessionsKey,
@@ -99,11 +107,6 @@ export function requireSelfOrPermission(ctx, ownerId, permission = PERMISSIONS.U
 export const forbidden = (message, reason, details = {}) => authError(message, 'FORBIDDEN', { ...details, reason });
 
 // ---------- Contexto: se ejecuta en CADA petición ----------
-function parseSession(raw) {
-  if (!raw?.startsWith('{')) return null; // sesiones de una versión anterior: se pide volver a entrar
-  try { return JSON.parse(raw); } catch { return null; }
-}
-
 export const createAuthContext = redisClient => async ({ req }) => {
   const info = requestInfo(req);
   const anonymous = { currentUser: null, ...info };
@@ -126,7 +129,7 @@ export const createAuthContext = redisClient => async ({ req }) => {
   if (!redisClient.isReady) return anonymous;
   let session = null;
   try {
-    session = parseSession(await redisClient.get(sessionKey(decoded.jti)));
+    session = await activeSessionForUser(redisClient, decoded.jti, decoded.sub);
   } catch {
     return anonymous;
   }
@@ -434,34 +437,49 @@ export const createAuthResolvers = redisClient => {
           emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
-        const user = await User.findOne({ email }).select('+passwordHash');
-        const valid = verifyPassword(input.password, user?.passwordHash);
-        // Mismo mensaje para correo inexistente, contraseña incorrecta o cuenta desactivada;
-        // el motivo real queda en la bitácora.
-        if (!user || !valid || !user.isActive || !user.emailVerified) {
-          emitEvent(loginFailedEvent({ user, valid, email }), ctx);
+        const candidate = await User.findOne({ email }).select('_id');
+        if (!candidate) {
+          verifyPassword(input.password, undefined); // mismo trabajo de contraseña para correos inexistentes
+          emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
+        // Login y cierre administrativo comparten un lock por usuario. Así un login
+        // que compitió con la desactivación no puede crear una sesión después de revocarla.
+        return withUserLifecycleLock(redisClient, candidate._id, async () => {
+          const user = await User.findById(candidate._id).select('+passwordHash');
+          const valid = verifyPassword(input.password, user?.passwordHash);
+          let accountDisabled = false;
+          if (user?.isActive) {
+            try {
+              accountDisabled = Boolean(await redisClient.get(inactiveUserKey(user._id)));
+            } catch {
+              throw sessionsUnavailable();
+            }
+          }
+          if (!user || !valid || !user.isActive || accountDisabled || !user.emailVerified) {
+            emitEvent(loginFailedEvent({ user, valid, email }), ctx);
+            throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
+          }
 
-        const access = await resolveAccess(user, ctx);
-        const issued = issueSession(user, access, ctx);
-        const { userId, jti } = issued;
+          const access = await resolveAccess(user, ctx);
+          const issued = issueSession(user, access, ctx);
+          const { userId, jti } = issued;
 
-        // Familia nueva de refresh tokens (un dispositivo); en Redis solo va el hash.
-        const refreshToken = generateRefreshToken();
-        const record = newRefreshRecord({ userId, familyId: randomUUID(), ttlSeconds: REFRESH_TTL_SECONDS });
+          // Familia nueva de refresh tokens (un dispositivo); en Redis solo va el hash.
+          const refreshToken = generateRefreshToken();
+          const record = newRefreshRecord({ userId, familyId: randomUUID(), ttlSeconds: REFRESH_TTL_SECONDS });
 
-        // Sesión con permisos (TTL atómico) + índice de sesiones del usuario + refresh token, en una transacción.
-        const multi = redisClient.multi()
-          .set(sessionKey(jti), JSON.stringify(issued.session), { expiration: { type: 'EX', value: SESSION_TTL_SECONDS } })
-          .sAdd(userSessionsKey(userId), jti)
-          .expire(userSessionsKey(userId), SESSION_TTL_SECONDS);
-        await refreshStore.addFamily(multi, { hash: hashRefreshToken(refreshToken), record, jti }).exec();
-        console.log(`🔑 Sesión iniciada: ${sessionKey(jti)} rol=${access.role} (TTL ${SESSION_TTL_SECONDS}s)`);
+          // Sesión con TTL, índice y familia refresh dentro de una transacción.
+          const multi = redisClient.multi()
+            .set(sessionKey(jti), JSON.stringify(issued.session), { expiration: { type: 'EX', value: SESSION_TTL_SECONDS } })
+            .sAdd(userSessionsKey(userId), jti)
+            .expire(userSessionsKey(userId), SESSION_TTL_SECONDS);
+          await refreshStore.addFamily(multi, { hash: hashRefreshToken(refreshToken), record, jti }).exec();
+          console.log(`🔑 Sesión iniciada: ${sessionKey(jti)} rol=${access.role} (TTL ${SESSION_TTL_SECONDS}s)`);
 
-        emitEvent(loginSuccessEvent({ userId, access, jti, familyId: record.familyId }), ctx);
-
-        return authPayload(user, access, issued, refreshToken);
+          emitEvent(loginSuccessEvent({ userId, access, jti, familyId: record.familyId }), ctx);
+          return authPayload(user, access, issued, refreshToken);
+        });
       },
 
       // Público: el refresh token es la credencial. De un solo uso: cada canje devuelve otro.
@@ -473,40 +491,54 @@ export const createAuthResolvers = redisClient => {
         const looked = await refreshStore.lookup(oldHash);
         const record = parseRefreshRecord(looked.raw);
         if (!isRefreshRecordLive(record)) return redeemSpent(ctx, token, looked);
+        return withUserLifecycleLock(redisClient, record.userId, async () => {
+          // Re-read under the same lock used by deactivation; a stale pre-lock lookup
+          // must not mint a token after the account was deactivated/reactivated.
+          const current = await refreshStore.lookup(oldHash);
+          const currentRecord = parseRefreshRecord(current.raw);
+          if (!isRefreshRecordLive(currentRecord)) return redeemSpent(ctx, token, current);
 
-        // Como en el login: una cuenta desactivada no recibe sesión.
-        const user = await User.findById(record.userId);
-        if (!user || !user.isActive) throw refreshFailed(ctx, user ? 'Cuenta desactivada' : 'Usuario inexistente', user);
+          const user = await User.findById(currentRecord.userId);
+          let accountDisabled = false;
+          if (user?.isActive) {
+            try {
+              accountDisabled = Boolean(await redisClient.get(inactiveUserKey(user._id)));
+            } catch {
+              throw sessionsUnavailable();
+            }
+          }
+          if (!user || !user.isActive || accountDisabled) throw refreshFailed(ctx, user ? 'Cuenta desactivada' : 'Usuario inexistente', user);
 
-        // Sin Neo4j la sesión nueva saldría sin permisos: se rechaza sin gastar el token.
-        const access = await resolveAccess(user, ctx, 'Neo4j no disponible: el refresh token no se canjeó (el cliente puede reintentar).');
-        const unavailable = refreshUnavailableService(access);
-        if (unavailable) throw new DomainError('El servicio de roles no está disponible. Intenta de nuevo.', 'SERVICE_UNAVAILABLE', { service: unavailable });
+          // Sin Neo4j la sesión nueva saldría sin permisos: se rechaza sin gastar el token.
+          const access = await resolveAccess(user, ctx, 'Neo4j no disponible: el refresh token no se canjeó (el cliente puede reintentar).');
+          const unavailable = refreshUnavailableService(access);
+          if (unavailable) throw new DomainError('El servicio de roles no está disponible. Intenta de nuevo.', 'SERVICE_UNAVAILABLE', { service: unavailable });
 
-        const issued = issueSession(user, access, ctx);
-        // El sucesor sale del token canjeado y un nonce (ver domain/refresh-tokens.js): así la ventana de gracia lo reentrega sin guardarlo.
-        const nonce = generateGraceNonce();
-        const nextToken = successorRefreshToken(token, nonce);
-        const nextRecord = newRefreshRecord({ userId: issued.userId, familyId: record.familyId, ttlSeconds: REFRESH_TTL_SECONDS });
+          const issued = issueSession(user, access, ctx);
+          // El sucesor sale del token canjeado y un nonce (ver domain/refresh-tokens.js): así la ventana de gracia lo reentrega sin guardarlo.
+          const nonce = generateGraceNonce();
+          const nextToken = successorRefreshToken(token, nonce);
+          const nextRecord = newRefreshRecord({ userId: issued.userId, familyId: currentRecord.familyId, ttlSeconds: REFRESH_TTL_SECONDS });
 
-        // Atómico: solo un canje simultáneo del mismo token gana; el otro recibe
-        // el mismo resultado (ventana de gracia) o, ya fuera de ella, cuenta como reutilización.
-        const outcome = await refreshStore.rotate({
-          oldHash, newHash: hashRefreshToken(nextToken), newRecord: nextRecord,
-          jti: issued.jti, session: issued.session, sessionTtlSeconds: SESSION_TTL_SECONDS,
-          grace: newGraceRecord({ userId: issued.userId, familyId: record.familyId, jti: issued.jti, iat: issued.iat, nonce }),
+          // Atómico: solo un canje simultáneo del mismo token gana; el otro recibe
+          // el mismo resultado (ventana de gracia) o, ya fuera de ella, cuenta como reutilización.
+          const outcome = await refreshStore.rotate({
+            oldHash, newHash: hashRefreshToken(nextToken), newRecord: nextRecord,
+            jti: issued.jti, session: issued.session, sessionTtlSeconds: SESSION_TTL_SECONDS,
+            grace: newGraceRecord({ userId: issued.userId, familyId: currentRecord.familyId, jti: issued.jti, iat: issued.iat, nonce }),
+          });
+          if (outcome === 'SPENT') return redeemSpent(ctx, token, await refreshStore.lookup(oldHash));
+          if (outcome !== 'OK') throw refreshFailed(ctx, 'Refresh token revocado', user);
+          console.log(`🔄 Sesión renovada: ${sessionKey(issued.jti)} rol=${access.role} familia=${currentRecord.familyId}`);
+
+          emitEvent({
+            type: 'TOKEN_REFRESHED', category: CATEGORIES.SECURITY, actorId: issued.userId, actorRole: access.role,
+            reason: access.degraded ? 'Sesión sin permisos (Neo4j no disponible)' : 'Refresh token canjeado',
+            metadata: { familyId: currentRecord.familyId, jti: issued.jti },
+          }, ctx);
+
+          return authPayload(user, access, issued, nextToken);
         });
-        if (outcome === 'SPENT') return redeemSpent(ctx, token, await refreshStore.lookup(oldHash));
-        if (outcome !== 'OK') throw refreshFailed(ctx, 'Refresh token revocado', user);
-        console.log(`🔄 Sesión renovada: ${sessionKey(issued.jti)} rol=${access.role} familia=${record.familyId}`);
-
-        emitEvent({
-          type: 'TOKEN_REFRESHED', category: CATEGORIES.SECURITY, actorId: issued.userId, actorRole: access.role,
-          reason: access.degraded ? 'Sesión sin permisos (Neo4j no disponible)' : 'Refresh token canjeado',
-          metadata: { familyId: record.familyId, jti: issued.jti },
-        }, ctx);
-
-        return authPayload(user, access, issued, nextToken);
       },
 
       // Con `refreshToken` (del mismo usuario) también revoca ese dispositivo: su
@@ -543,15 +575,45 @@ export const createAuthResolvers = redisClient => {
       },
 
       assignRole: async (_, { userId, role }, ctx) => {
-        const user = await loadManagedUser(ctx, userId);
-        if (role === 'OWNER') throw new DomainError('Asigna el rol OWNER mediante assignStoreOwner para vincularlo a una sucursal.', 'BAD_USER_INPUT', { field: 'role' });
-        if (String(user._id) === String(ctx.currentUser.id)) throw forbidden('No puedes cambiar tu propio rol.', 'CANNOT_CHANGE_OWN_ROLE');
-        const previous = await rbac.setRole(user._id, role);
-        user.role = role;
-        await user.save();
-        await cacheUser(user);
-        return afterAccessChange(user, ctx, roleChangedEvent({ previous, role }));
+        return withAdminLifecycleLock(redisClient, async () => {
+          const user = await loadManagedUser(ctx, userId);
+          if (role === 'OWNER') throw new DomainError('Asigna el rol OWNER mediante assignStoreOwner para vincularlo a una sucursal.', 'BAD_USER_INPUT', { field: 'role' });
+          if (String(user._id) === String(ctx.currentUser.id)) throw forbidden('No puedes cambiar tu propio rol.', 'CANNOT_CHANGE_OWN_ROLE');
+          return withUserLifecycleLock(redisClient, user._id, async () => {
+            if (user.isActive && user.role === 'ADMIN' && role !== 'ADMIN') {
+              const otherAdmins = await User.countDocuments({ isActive: true, role: 'ADMIN', _id: { $ne: user._id } });
+              assertAnotherActiveAdminRemains({ active: user.isActive, role: user.role, otherActiveAdmins: otherAdmins });
+            }
+            const previous = await rbac.setRole(user._id, role);
+            user.role = role;
+            await user.save();
+            await cacheUser(user);
+            return afterAccessChange(user, ctx, roleChangedEvent({ previous, role }));
+          });
+        });
       },
+
+      setUserActive: async (_, { userId, active }, ctx) => withAdminLifecycleLock(redisClient, async () => {
+        const user = await loadManagedUser(ctx, userId);
+        return withUserLifecycleLock(redisClient, user._id, async () => {
+          assertMayDeactivateAccount({ actorId: ctx.currentUser.id, targetId: user._id, active });
+          if (!active && user.isActive && user.role === 'ADMIN') {
+            const otherAdmins = await User.countDocuments({ isActive: true, role: 'ADMIN', _id: { $ne: user._id } });
+            assertAnotherActiveAdminRemains({ active: user.isActive, role: user.role, otherActiveAdmins: otherAdmins });
+          }
+          await transitionAccountActive({
+            user,
+            active,
+            markInactive: () => redisClient.set(inactiveUserKey(user._id), '1'),
+            clearInactive: () => redisClient.del(inactiveUserKey(user._id)),
+            revokeSessions: () => revokeUserSessions(redisClient, user._id),
+            saveUser: account => account.save(),
+            cacheUser,
+            emit: event => emitEvent({ ...event, category: CATEGORIES.ADMIN, targetType: 'User', targetId: user._id }, ctx),
+          });
+          return user;
+        });
+      }),
 
       assignUserToStore: async (_, { userId, storeId }, ctx) => {
         const user = await loadManagedUser(ctx, userId);

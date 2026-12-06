@@ -18,6 +18,7 @@ export const ERROR_CODES = {
     description: 'Hay sesión, pero no permiso para la operación o el recurso. `reason` indica cuál regla (ver FORBIDDEN_REASONS).',
     fields: ['reason', 'permission?', 'storeId?', 'status?'],
   },
+  LAST_ACTIVE_ADMIN: { description: 'La operación dejaría el sistema sin un administrador activo.', fields: [] },
   INVALID_CREDENTIALS: { description: 'Usuario o correo incorrectos, contraseña incorrecta o cuenta desactivada (no se distingue a propósito).', fields: [] },
   INVALID_REFRESH_TOKEN: {
     description: 'El refresh token no existe, venció, fue revocado, es de una familia ya cerrada o su cuenta está desactivada (no se distingue a propósito); hay que iniciar sesión con la contraseña.',
@@ -166,6 +167,7 @@ export const FORBIDDEN_REASONS = {
   STORE_NOT_ASSIGNED: 'La sucursal `storeId` no está asignada al usuario.',
   OWN_ORDERS_ONLY: 'Solo se pueden consultar las órdenes propias.',
   CANNOT_CHANGE_OWN_ROLE: 'Un usuario no puede cambiar su propio rol.',
+  CANNOT_DEACTIVATE_OWN_ACCOUNT: 'Un usuario no puede desactivar su propia cuenta.',
   OWNER_CANNOT_BE_STORE_STAFF: 'Una cuenta propietaria no se puede administrar como personal de sucursal.',
   NOT_ASSIGNED_DRIVER: 'La orden a domicilio tiene otro repartidor asignado: solo él (o ADMIN) la recoge y la entrega, y solo él reporta su ubicación; liberarla pueden él, el personal de mostrador de la sucursal (orders:prepare) o ADMIN.',
   NO_DRIVER_ASSIGNED: 'La orden a domicilio no tiene repartidor asignado: primero hay que aceptarla (acceptDelivery). Al reintentar releaseDelivery significa que ya se liberó.',
