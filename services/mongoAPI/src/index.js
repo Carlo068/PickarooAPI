@@ -45,6 +45,7 @@ import {
 import { DomainError, notFoundError } from './domain/errors.js';
 import { generatePickupSlots, validatePickupConfig } from './domain/pickup-slots.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
+import { buildOrderNotificationPipeline, decodeOrderNotificationCursor, encodeOrderNotificationCursor } from './domain/order-notifications.js';
 import { formatApiError } from './infrastructure/format-error.js';
 import { redisClient, initRedis } from './infrastructure/redis-om.js';
 import { getProduct, invalidateProducts, getUser, cacheUser, userView } from './infrastructure/entity-cache.js';
@@ -1188,6 +1189,33 @@ const resolvers = {
       const q = ordersFilter(requireAuth(ctx), { userId, storeId });
       if (status) q.status = status;
       return Order.find(q).sort({ createdAt: -1 }).skip(offset).limit(Math.min(limit, 100)).exec();
+    },
+    myOrderNotifications: async (_, { after, since, limit }, ctx) => {
+      const me = requireAuth(ctx);
+      const cursor = decodeOrderNotificationCursor(after);
+      const { pipeline, limit: safeLimit } = buildOrderNotificationPipeline({
+        userId: oid(me.id), since,
+        after: cursor ? { ...cursor, orderId: oid(cursor.orderId) } : null,
+        limit,
+      });
+      const rows = await Order.aggregate(pipeline).exec();
+      const hasMore = rows.length > safeLimit;
+      const items = rows.slice(0, safeLimit).map(row => ({
+        id: `${row.orderId}:${row.historyIndex}`,
+        orderId: row.orderId,
+        orderNumber: row.orderNumber,
+        storeName: row.storeName,
+        mode: row.mode,
+        status: row.status,
+        occurredAt: row.occurredAt,
+      }));
+      const last = rows[safeLimit - 1];
+      const nextCursor = hasMore && last ? encodeOrderNotificationCursor({
+        occurredAt: last.occurredAt,
+        orderId: last.orderId,
+        historyIndex: last.historyIndex,
+      }) : null;
+      return { items, nextCursor };
     },
     order: async (_, { id }, ctx) => viewableOrder(ctx, await Order.findById(id).exec()),
     orderByNumber: async (_, { number }, ctx) => viewableOrder(ctx, await Order.findOne({ number }).exec()),
