@@ -169,6 +169,24 @@ type CartLine {
   available: Boolean!
 }
 
+"""Grupo publicado del catálogo, respaldado por una colección comercial."""
+type CatalogGroup {
+  id: ID!
+  name: String!
+  slug: String!
+  description: String
+  storeId: ID
+  rule: CollectionRule!
+  categoryId: ID
+  productIds: [ID!]!
+  imageUrl: String!
+  imageAlt: String!
+  priority: Int!
+  position: Int!
+  startsAt: DateTime
+  endsAt: DateTime
+}
+
 """Categoría global, compartida por todas las sucursales."""
 type Category {
   id: ID!
@@ -221,6 +239,7 @@ type CommercialCollection {
   productIds: [ID!]!
   imageUrl: String!
   imageAlt: String!
+  priority: Int!
   sortOrder: Int!
   startsAt: DateTime
   endsAt: DateTime
@@ -239,6 +258,7 @@ input CommercialCollectionInput {
   productIds: [ID!] = []
   imageUrl: String!
   imageAlt: String!
+  priority: Int = 0
   sortOrder: Int = 0
   startsAt: DateTime
   endsAt: DateTime
@@ -881,6 +901,11 @@ type Query {
   Contenido publicado de una sucursal, limitado a cinco banners elegibles.
   """
   storefrontContent(storeId: ID!): StorefrontContent!
+
+  """
+  Catálogo de una sucursal activa con grupos vigentes y productos paginados.
+  """
+  storeCatalog(storeId: ID!, limit: Int = 48, offset: Int = 0): StoreCatalog!
   commercialCollections(storeId: ID, activeOnly: Boolean = true): [CommercialCollection!]!
   portfolios(storeId: ID, activeOnly: Boolean = true): [Portfolio!]!
   homeBanners(storeId: ID): [HomeBanner!]!
@@ -1021,6 +1046,20 @@ type Store {
 
   """Categorías con al menos un producto activo en esta sucursal."""
   categories: [Category!]!
+}
+
+"""
+Catálogo publicado de una sucursal; los productos se entregan en páginas.
+"""
+type StoreCatalog {
+  store: Store!
+  categories: [Category!]!
+  groups: [CatalogGroup!]!
+  products: [Product!]!
+  packages: [Package!]!
+  portfolios: [Portfolio!]!
+  banners: [HomeBanner!]!
+  hasMoreProducts: Boolean!
 }
 
 type StorefrontContent {

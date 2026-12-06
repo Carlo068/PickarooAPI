@@ -52,7 +52,7 @@ export const ERROR_CODES = {
     fields: ['context', 'min?', 'max?'],
   },
   INVALID_DAY_FORMAT: { description: 'El día de la consulta de auditoría no tiene el formato YYYY-MM-DD.', fields: ['field'] },
-  INVALID_PROMOTION_ORDER: { description: 'El orden de presentación de la colección no es válido.', fields: [] },
+  INVALID_PROMOTION_ORDER: { description: 'El orden o la prioridad de presentación de la colección no es válido.', fields: [] },
   PROMOTION_CATEGORY_REQUIRED: { description: 'Una colección por categoría requiere una categoría.', fields: [] },
   PROMOTION_PRODUCTS_REQUIRED: { description: 'Una colección curada requiere productos.', fields: [] },
   PROMOTION_PRODUCT_LIMIT: { description: 'La colección supera el máximo de productos seleccionados.', fields: [] },

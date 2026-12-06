@@ -10,11 +10,12 @@ const schema = new mongoose.Schema({
   productIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }], validate: value => value.length <= 100 },
   imageUrl: { type: String, required: true, trim: true, maxlength: 1000 },
   imageAlt: { type: String, required: true, trim: true, maxlength: 200 },
+  priority: { type: Number, default: 0, validate: Number.isInteger },
   sortOrder: { type: Number, min: 0, default: 0, validate: Number.isInteger },
   startsAt: { type: Date, default: null },
   endsAt: { type: Date, default: null },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 schema.index({ storeId: 1, slug: 1 }, { unique: true });
-schema.index({ storeId: 1, isActive: 1, sortOrder: 1, startsAt: 1, endsAt: 1 });
+schema.index({ storeId: 1, isActive: 1, priority: -1, sortOrder: 1, startsAt: 1, endsAt: 1 });
 export const CommercialCollection = mongoose.model('CommercialCollection', schema, 'commercial_collections');

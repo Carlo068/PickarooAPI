@@ -27,3 +27,21 @@ export function validateBannerTarget(input) {
 export function sortByOrder(items) {
   return [...items].sort((a, b) => a.sortOrder - b.sortOrder || String(a._id ?? a.id).localeCompare(String(b._id ?? b.id)));
 }
+
+// Published storefront groups use priority first, then their stable display
+// position. The legacy v2 shape used `position`; API collections use
+// `sortOrder`, so accept both while the clients move to the shared contract.
+export function activeCatalogGroups(groups, now = new Date()) {
+  return groups
+    .filter(group => isInWindow(group, now))
+    .sort((a, b) =>
+      (Number(b.priority) || 0) - (Number(a.priority) || 0) ||
+      (Number(a.position ?? a.sortOrder) || 0) - (Number(b.position ?? b.sortOrder) || 0) ||
+      String(a._id ?? a.id).localeCompare(String(b._id ?? b.id))
+    );
+}
+
+export function catalogGroupView(collection) {
+  const group = typeof collection.toObject === 'function' ? collection.toObject() : { ...collection };
+  return { ...group, position: group.position ?? group.sortOrder ?? 0, priority: group.priority ?? 0 };
+}
