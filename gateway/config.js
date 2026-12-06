@@ -1,5 +1,6 @@
 // Configuración del gateway derivada del entorno. Funciones puras (reciben `env`)
 // para poder probarlas sin levantar servidores. También las usa scripts/start.js.
+import { includeApolloStacktraces } from '../scripts/apollo-error-policy.mjs';
 
 const flagOff = value => String(value ?? '').trim().toLowerCase() === 'false';
 
@@ -23,7 +24,7 @@ export function subgraphList(env = process.env) {
 }
 
 // Sin NODE_ENV=production se conserva el comportamiento de desarrollo (con stacktrace).
-export const includeStacktrace = (env = process.env) => env.NODE_ENV !== 'production';
+export const includeStacktrace = includeApolloStacktraces;
 
 // CORS abierto por defecto; CORS_ORIGIN="https://a.com,https://b.com" lo limita a esos orígenes.
 export function corsOptions(env = process.env) {

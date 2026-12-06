@@ -1,0 +1,44 @@
+name: API quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install workspace dependencies
+        run: npm install --no-audit --no-fund
+      - name: Start integration services
+        run: docker compose up -d
+      - name: Wait for integration services
+        shell: bash
+        run: |
+          set +e
+          for attempt in {1..60}; do
+            docker compose exec -T mongodb mongosh --quiet --eval 'db.adminCommand("ping")' >/dev/null 2>&1 && \
+            docker compose exec -T redis sh -c 'password=$(printf "%s" "$REDIS_ARGS" | sed -E "s/.*--requirepass[[:space:]]+([^[:space:]]+).*/\\1/"); redis-cli -a "$password" ping' >/dev/null 2>&1 && \
+            docker compose exec -T neo4j sh -c 'cypher-shell -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" "RETURN 1"' >/dev/null 2>&1 && \
+            docker compose exec -T rabbitmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 && \
+            docker compose exec -T scylladb cqlsh -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1 && exit 0
+            sleep 5
+          done
+          echo 'Integration services did not become ready in five minutes.' >&2
+          docker compose ps
+          exit 1
+      - name: Run unit, contract, and schema checks
+        run: npm test
+      - name: Run required integration suite
+        run: npm run test:integration
+        env:
+          IT_REQUIRE: '1'
+      - name: Stop integration services
+        if: always()
+        run: docker compose down --volumes

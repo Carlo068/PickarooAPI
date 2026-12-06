@@ -182,6 +182,7 @@ export async function seed({ User, Category, Product, Package, Store }) {
     console.warn('⚠️  Seed sin Neo4j: los usuarios tomarán su rol al iniciar sesión, pero el personal quedará sin sucursal hasta volver a correr el seed con Neo4j arriba.');
   }
 
-  const [products, packages] = await Promise.all([Product.countDocuments(), Package.countDocuments()]);
-  console.log(`🌱 Seed OK: ${products} productos, ${packages} paquete/s, sucursales "${store.name}" y "${huerta.name}", usuarios ${people.map(u => u.email).join(', ')}.`);
+  const products = Object.keys(prod).length + Object.keys(prodHuerta).length;
+  const packages = 2;
+  console.log(`🌱 Seed OK: ${products} productos demo, ${packages} paquetes demo, sucursales "${store.name}" y "${huerta.name}", usuarios ${people.map(u => u.email).join(', ')}.`);
 }

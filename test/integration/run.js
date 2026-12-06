@@ -15,7 +15,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { loadConfig, redactor, unreachableService, busyPorts, isolationSnapshot, compareIsolation, cleanup, startStack } from './stack.js';
+import { loadConfig, redactor, unreachableService, integrationRequired, busyPorts, isolationSnapshot, compareIsolation, cleanup, startStack } from './stack.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const started = Date.now();
@@ -23,8 +23,10 @@ const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
 
 const down = await unreachableService();
 if (down) {
-  console.log(`integration tests skipped: ${down.name} not reachable on localhost:${down.port}`);
-  process.exit(0);
+  const required = integrationRequired(process.env);
+  const message = `integration tests ${required ? 'failed' : 'skipped'}: ${down.name} not reachable on localhost:${down.port}`;
+  (required ? console.error : console.log)(message);
+  process.exit(required ? 1 : 0);
 }
 
 const config = loadConfig();
@@ -48,7 +50,7 @@ function finish(code, before) {
     if (stack) await stack.stop();
     try {
       const removed = await cleanup(config);
-      log(`cleanup: dropped ${config.db}; removed ${removed.redisKeys} keys from Redis db ${config.redisDb} (${removed.redisKeysLeft} left), ${removed.neo4jUsers} Neo4j users and ${removed.neo4jStores} Neo4j stores`);
+      log(`cleanup: dropped ${config.db} and ScyllaDB keyspace ${removed.scyllaKeyspaceDropped}; purged RabbitMQ queue ${removed.rabbitQueuePurged}; removed ${removed.redisKeys} keys from Redis db ${config.redisDb} (${removed.redisKeysLeft} left), ${removed.neo4jUsers} Neo4j users and ${removed.neo4jStores} Neo4j stores`);
     } catch (err) {
       log(`cleanup failed: ${err.message}`);
       code ||= 1;
@@ -93,22 +95,25 @@ try {
   if (leftovers.mongo.users.length) log(`removed leftovers of an earlier run (${leftovers.mongo.users.length} users in ${config.db})`);
 
   stack = startStack(config, log);
+  let stackReady = false;
   try {
     await stack.ready();
+    stackReady = true;
   } catch (err) {
     log(`the test stack did not start: ${err.message}\n${stack.tail()}`);
-    await finish(1, before);
   }
 
-  const files = fs.readdirSync(HERE).filter(f => f.endsWith('.test.js')).sort().map(f => path.join(HERE, f));
-  const code = await new Promise(resolve => {
-    testRun = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', ...files], {
-      stdio: 'inherit',
-      env: { ...process.env, IT_GATEWAY_URL: config.gatewayUrl, IT_JWT_SECRET: config.jwtSecret, IT_JTI_FILE: config.jtiFile, IT_MONGO_URI: config.mongoUri(config.db), IT_REDIS_URL: config.redisUrl, IT_DRIVER_LOCATION_TTL: String(config.driverLocationTtlSeconds) },
+  if (stackReady) {
+    const files = fs.readdirSync(HERE).filter(f => f.endsWith('.test.js')).sort().map(f => path.join(HERE, f));
+    const code = await new Promise(resolve => {
+      testRun = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', ...files], {
+        stdio: 'inherit',
+        env: { ...process.env, IT_GATEWAY_URL: config.gatewayUrl, IT_JWT_SECRET: config.jwtSecret, IT_JTI_FILE: config.jtiFile, IT_MONGO_URI: config.mongoUri(config.db), IT_REDIS_URL: config.redisUrl, IT_DRIVER_LOCATION_TTL: String(config.driverLocationTtlSeconds) },
+      });
+      testRun.on('exit', c => resolve(c ?? 1));
     });
-    testRun.on('exit', c => resolve(c ?? 1));
-  });
-  await finish(code, before);
+    await finish(code, before);
+  } else await finish(1, before);
 } catch (err) {
   log(`integration run failed: ${err.stack ?? err.message}`);
   await finish(1, before);

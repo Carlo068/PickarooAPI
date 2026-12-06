@@ -1517,7 +1517,7 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 
 | Variable | Valor | Notas |
 |---|---|---|
-| `NODE_ENV` | `production` | Quita el stacktrace de las respuestas de error y desactiva la introspección de Apollo. |
+| `NODE_ENV` | `production` | El Gateway, mongoAPI y auditAPI comparten la misma política Apollo: quita el stacktrace de las respuestas de error y desactiva la introspección en producción. La prueba `scripts/apollo-error-policy.test.js` verifica esta regla. |
 | `JWT_SECRET` | cadena larga aleatoria | Un solo valor: lo comparten los tres procesos. El Blueprint lo genera. |
 | `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | `MONGODB_DATABASE` permite fijar la base; `MONGODB_USER` y `MONGODB_PASSWORD` complementan la conexión si hace falta. |
 | `REDIS_URL` | URL nativa de Redis | También admite `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS` y credenciales separadas. Una URL completa tiene prioridad. |
@@ -1537,6 +1537,10 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 | `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |
 
 El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; la plantilla raíz y las plantillas heredadas por servicio las documentan.
+
+### Pruebas de integración
+
+`npm run test:integration` usa la base aislada `pickaroodb_it`, Redis DB 1, la cola `pickaroo.events.it` y el keyspace `pickaroo_audit_it`. Al terminar, elimina únicamente esos datos de prueba. Las credenciales locales se leen desde `docker-compose.yml` (o desde variables `IT_*`) y se redactan en los logs, incluso si el valor llega dividido entre fragmentos de salida. Sin los servicios locales, el comando informa que se omitió; en CI, o con `IT_REQUIRE=1`, la ausencia de cualquier servicio requerido produce un código de salida distinto de cero.
 
 ### Limitaciones del plan gratuito
 

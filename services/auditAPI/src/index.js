@@ -16,6 +16,7 @@ import { ApolloServer } from '@apollo/server';
 import { startStandaloneServer } from '@apollo/server/standalone';
 import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLError, parse } from 'graphql';
+import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -102,7 +103,7 @@ const server = new ApolloServer({
     return formatted;
   },
   // En producción las respuestas de error no llevan stacktrace.
-  includeStacktraceInErrorResponses: process.env.NODE_ENV !== 'production',
+  includeStacktraceInErrorResponses: includeApolloStacktraces(),
 });
 
 const port = parseInt(process.env.PORT_AUDITORIA) || 4003;

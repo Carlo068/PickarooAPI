@@ -9,6 +9,7 @@ import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLScalarType, Kind, parse } from 'graphql';
 import mongoose from 'mongoose';
 import { mongoConnection } from '../../../scripts/hosted-env.mjs';
+import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.mjs';
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 import { isInWindow, validateWindow, validateBannerTarget, sortByOrder } from './domain/promotion-content.js';
 
@@ -1675,7 +1676,7 @@ const server = new ApolloServer({
   // Errores de dominio, validación de Mongoose y claves duplicadas -> extensions.code estable.
   formatError: formatApiError,
   // En producción las respuestas de error no llevan stacktrace.
-  includeStacktraceInErrorResponses: process.env.NODE_ENV !== 'production',
+  includeStacktraceInErrorResponses: includeApolloStacktraces(),
 });
 
 const port = parseInt(process.env.PORT_CAMPAMENTOS) || 4001;
