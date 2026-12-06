@@ -16,6 +16,23 @@ test('Resend adapter authenticates with the private key and sends a plain-text t
   assert.deepEqual(JSON.parse(request.options.body), { from: process.env.MAIL_FROM_EMAIL, to: ['customer@example.test'], subject: 'Verify', text: 'Open the link' });
 });
 
+test('Resend adapter includes accessible HTML when a branded email template is provided', async t => {
+  const previous = { key: process.env.RESEND_API_KEY, from: process.env.MAIL_FROM_EMAIL, fetch: globalThis.fetch };
+  t.after(() => { process.env.RESEND_API_KEY = previous.key; process.env.MAIL_FROM_EMAIL = previous.from; globalThis.fetch = previous.fetch; });
+  process.env.RESEND_API_KEY = 'test-secret';
+  process.env.MAIL_FROM_EMAIL = 'Pickaroo <noreply@example.test>';
+  let request;
+  globalThis.fetch = async (_url, options) => { request = options; return new Response('{}', { status: 200 }); };
+  await sendTransactionalEmail({ to: 'customer@example.test', subject: 'Verify', text: 'Open the link', html: '<p>Pickaroo</p>' });
+  assert.deepEqual(JSON.parse(request.body), {
+    from: process.env.MAIL_FROM_EMAIL,
+    to: ['customer@example.test'],
+    subject: 'Verify',
+    text: 'Open the link',
+    html: '<p>Pickaroo</p>',
+  });
+});
+
 test('Resend adapter returns a catalogued error when delivery is not configured', async t => {
   const previous = { key: process.env.RESEND_API_KEY, from: process.env.MAIL_FROM_EMAIL };
   t.after(() => { process.env.RESEND_API_KEY = previous.key; process.env.MAIL_FROM_EMAIL = previous.from; });
