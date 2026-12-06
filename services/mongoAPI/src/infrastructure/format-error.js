@@ -18,6 +18,7 @@
 import { DomainError, isErrorCode } from '../domain/errors.js';
 
 const DUPLICATE_MESSAGE = field => `Ya existe un registro con ese valor en "${field}".`;
+const RBAC_UNAVAILABLE_MESSAGE = 'El servicio de permisos no está disponible. Inténtalo de nuevo.';
 
 export function formatApiError(formatted, error) {
   const original = error?.originalError ?? error;
@@ -52,7 +53,7 @@ export function formatApiError(formatted, error) {
 
   // Neo4j (roles) sin respuesta a mitad de una operación: sin esto llegaría como INTERNAL_SERVER_ERROR.
   if (original?.code === 'ServiceUnavailable' || original?.code === 'SessionExpired') {
-    return { message: original.message, path: formatted.path, extensions: { code: 'SERVICE_UNAVAILABLE', service: 'RBAC' } };
+    return { message: RBAC_UNAVAILABLE_MESSAGE, path: formatted.path, extensions: { code: 'SERVICE_UNAVAILABLE', service: 'RBAC' } };
   }
 
   return formatted;

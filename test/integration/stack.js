@@ -15,7 +15,7 @@
 //          quote:<uuid> de sus sucursales, driver:loc:<orderId> de sus órdenes y los refresh tokens de sus usuarios
 //          (user:<id>:refresh-families, refresh-family:<familyId>[:sessions],
 //          refresh:<hash>, refresh:spent:<hash> y refresh:grace:<hash>).
-// Las filas de ScyllaDB y los mensajes de RabbitMQ no se pueden borrar.
+// La cola y el keyspace de pruebas tienen nombres propios y se limpian al terminar.
 // ============================================================
 
 import { spawn } from 'child_process';
@@ -25,6 +25,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { fileURLToPath } from 'url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -33,6 +34,8 @@ const require = createRequire(path.join(ROOT, 'services', 'mongoAPI', 'package.j
 const mongoose = require('mongoose');
 const neo4j = require('neo4j-driver');
 const { createClient } = require('redis');
+const amqp = require('amqplib');
+const cassandra = require('cassandra-driver');
 
 const env = process.env;
 const int = (v, fallback) => parseInt(v, 10) || fallback;
@@ -40,16 +43,83 @@ const int = (v, fallback) => parseInt(v, 10) || fallback;
 // ---------- Configuración ----------
 function mongoCredentials() {
   const compose = fs.readFileSync(path.join(ROOT, 'docker-compose.yml'), 'utf8');
-  const read = key => compose.match(new RegExp(`${key}:\\s*["']?([^"'\\r\\n#]+?)["']?\\s*(#.*)?$`, 'm'))?.[1]?.trim();
+  const read = key => composeEnvironmentValue(compose, 'mongodb', key);
   return {
-    user: read('MONGO_INITDB_ROOT_USERNAME') || 'admin',
-    password: env.IT_MONGO_PASSWORD ?? read('MONGO_INITDB_ROOT_PASSWORD') ?? '',
+    user: env.IT_MONGO_USER ?? read('MONGO_INITDB_ROOT_USERNAME'),
+    password: env.IT_MONGO_PASSWORD ?? read('MONGO_INITDB_ROOT_PASSWORD'),
   };
 }
 
+// docker-compose.yml currently uses the simple mapping form for service environment.
+// Read those values rather than duplicating local credentials in the test harness.
+export function composeEnvironmentValue(compose, service, key) {
+  let inService = false;
+  let inEnvironment = false;
+  for (const line of String(compose).split(/\r?\n/)) {
+    const indent = line.match(/^\s*/)[0].length;
+    const entry = line.trim().match(/^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$/);
+    if (!entry) continue;
+    if (indent === 2) {
+      inService = entry[1] === service;
+      inEnvironment = false;
+      continue;
+    }
+    if (!inService) continue;
+    if (indent === 4) {
+      inEnvironment = entry[1] === 'environment';
+      continue;
+    }
+    if (inEnvironment && indent >= 6 && entry[1] === key) {
+      const value = (entry[2] ?? '').trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) return value.slice(1, -1);
+      return value.replace(/\s+#.*$/, '').trim();
+    }
+  }
+  return undefined;
+}
+
+function composeCredentials() {
+  const compose = fs.readFileSync(path.join(ROOT, 'docker-compose.yml'), 'utf8');
+  const read = (service, key) => composeEnvironmentValue(compose, service, key);
+  const redisArgs = env.IT_REDIS_ARGS ?? read('redis', 'REDIS_ARGS') ?? '';
+  const redisPassword = env.IT_REDIS_PASSWORD ?? redisArgs.match(/--requirepass\s+([^\s"']+)/)?.[1];
+  const neo4jAuth = env.IT_NEO4J_AUTH ?? read('neo4j', 'NEO4J_AUTH') ?? '';
+  const neo4jSlash = neo4jAuth.indexOf('/');
+  const credentials = {
+    mongo: mongoCredentials(),
+    redis: { user: env.IT_REDIS_USER ?? 'default', password: redisPassword },
+    neo4j: {
+      user: env.IT_NEO4J_USER ?? (neo4jSlash < 0 ? undefined : neo4jAuth.slice(0, neo4jSlash)),
+      password: env.IT_NEO4J_PASSWORD ?? (neo4jSlash < 0 ? undefined : neo4jAuth.slice(neo4jSlash + 1)),
+    },
+    rabbitmq: {
+      user: env.IT_RABBITMQ_USER ?? read('rabbitmq', 'RABBITMQ_DEFAULT_USER'),
+      password: env.IT_RABBITMQ_PASSWORD ?? read('rabbitmq', 'RABBITMQ_DEFAULT_PASS'),
+    },
+  };
+  const missing = Object.entries(credentials).flatMap(([service, values]) => Object.entries(values)
+    .filter(([, value]) => value == null || value === '')
+    .map(([key]) => `${service}.${key}`));
+  if (missing.length) throw new Error(`Faltan credenciales de servicios en docker-compose.yml o en variables IT_*: ${missing.join(', ')}.`);
+  return credentials;
+}
+
+export const integrationRequired = (source = process.env) => (
+  source.IT_REQUIRE === '1' || /^(1|true|yes)$/i.test(String(source.CI ?? '').trim())
+);
+
 export function loadConfig() {
-  const { user, password } = mongoCredentials();
+  const credentials = composeCredentials();
+  const { user, password } = credentials.mongo;
   const mongoUri = db => `mongodb://${encodeURIComponent(user)}:${encodeURIComponent(password)}@localhost:27017/${db}?authSource=admin`;
+  const scyllaKeyspace = env.IT_SCYLLA_KEYSPACE ?? 'pickaroo_audit_it';
+  if (!/^pickaroo_audit_it(?:_[a-z0-9_]+)?$/.test(scyllaKeyspace)) throw new Error('IT_SCYLLA_KEYSPACE debe usar el prefijo aislado pickaroo_audit_it.');
+  const queue = env.IT_RABBITMQ_QUEUE ?? 'pickaroo.events.it';
+  if (!/^pickaroo\.events\.it(?:\.[a-z0-9_-]+)?$/.test(queue)) throw new Error('IT_RABBITMQ_QUEUE debe usar el prefijo aislado pickaroo.events.it.');
+  const secrets = [
+    credentials.mongo.user, password, credentials.redis.user, credentials.redis.password,
+    credentials.neo4j.user, credentials.neo4j.password, credentials.rabbitmq.user, credentials.rabbitmq.password,
+  ];
   const config = {
     ports: { gateway: int(env.IT_GATEWAY_PORT, 5000), mongo: int(env.IT_MONGOAPI_PORT, 5001), audit: int(env.IT_AUDITAPI_PORT, 5003) },
     db: 'pickaroodb_it',
@@ -66,23 +136,54 @@ export function loadConfig() {
     // Base lógica propia en el mismo Redis: al conectar, mongoAPI vacía Product:*, User:*
     // y user:*:orders:recent de SU base; así no vacía los cachés del dev (base 0).
     redisDb: env.IT_REDIS_DB ? parseInt(env.IT_REDIS_DB, 10) : 1,
-    neo4j: { uri: 'bolt://localhost:7687', user: 'neo4j', password: 'pickaroo123' }, // los del Compose
-    rabbitUrl: 'amqp://guest:guest@localhost:5672',
-    queue: 'eventos-seguridad',
+    neo4j: { uri: 'bolt://localhost:7687', ...credentials.neo4j },
+    rabbitmq: credentials.rabbitmq,
+    rabbitUrl: `amqp://${encodeURIComponent(credentials.rabbitmq.user)}:${encodeURIComponent(credentials.rabbitmq.password)}@localhost:5672`,
+    redisPassword: credentials.redis.password,
+    scyllaKeyspace,
+    queue,
+    secrets,
     logFile: path.join(os.tmpdir(), `pickaroo-it-${Date.now()}.log`),
     jtiFile: path.join(os.tmpdir(), `pickaroo-it-${Date.now()}.jti`),
   };
   if ([4000, 4001, 4003].some(p => Object.values(config.ports).includes(p))) throw new Error('Los puertos de prueba no pueden ser los del dev (4000, 4001, 4003).');
   if (config.redisDb === 0) throw new Error('La base lógica de Redis de las pruebas no puede ser la del dev (0).');
-  config.redisUrl = `redis://default:pickaroo123@localhost:6379/${config.redisDb}`;
+  config.redisUrl = `redis://${encodeURIComponent(credentials.redis.user)}:${encodeURIComponent(credentials.redis.password)}@localhost:6379/${config.redisDb}`;
   config.gatewayUrl = `http://localhost:${config.ports.gateway}/`;
+  config.secrets.push(config.jwtSecret);
   return config;
 }
 
-// Nunca se imprime la contraseña de MongoDB, ni aunque un proceso hijo la muestre.
+// Las credenciales de todos los servicios se redactan antes de conservar o imprimir sus logs.
 export function redactor(config) {
-  const secrets = [config.password, encodeURIComponent(config.password), config.jwtSecret].filter(s => s && s.length >= 4);
+  const secrets = [...new Set((config.secrets ?? [config.password, config.jwtSecret]).filter(s => s && s.length >= 4)
+    .flatMap(s => [String(s), encodeURIComponent(String(s))]))].sort((a, b) => b.length - a.length);
   return text => secrets.reduce((t, s) => t.split(s).join('***'), String(text));
+}
+
+// Retain enough unredacted tail to catch a credential split between output chunks.
+export function streamingRedactor(config) {
+  const redact = redactor(config);
+  const secrets = [...new Set((config.secrets ?? [config.password, config.jwtSecret]).filter(s => s && s.length >= 4)
+    .flatMap(s => [String(s), encodeURIComponent(String(s))]))].sort((a, b) => b.length - a.length);
+  const overlap = Math.max(0, ...secrets.map(secret => secret.length - 1));
+  let pending = '';
+  return {
+    write(chunk) {
+      const combined = pending + String(chunk);
+      const boundary = Math.max(0, combined.length - overlap);
+      let index = 0;
+      let output = '';
+      while (index < boundary) {
+        const match = secrets.find(secret => combined.startsWith(secret, index));
+        if (match) { output += '***'; index += match.length; }
+        else { output += combined[index]; index += 1; }
+      }
+      pending = combined.slice(index);
+      return output;
+    },
+    end() { const output = redact(pending); pending = ''; return output; },
+  };
 }
 
 // ---------- ¿Está arriba el Compose? ----------
@@ -104,8 +205,8 @@ const canConnect = (port, host = 'localhost', timeout = 1500) => new Promise(res
 
 // El primer servicio que no responde, o null si están todos.
 export async function unreachableService() {
-  for (const s of SERVICES) if (!(await canConnect(s.port))) return s;
-  return null;
+  const reachable = await Promise.all(SERVICES.map(s => canConnect(s.port)));
+  return SERVICES.find((_, index) => !reachable[index]) ?? null;
 }
 
 export async function busyPorts(config) {
@@ -221,8 +322,22 @@ export async function cleanup(config) {
   });
 
   await withMongo(config.mongoUri(config.db), db => db.dropDatabase());
+  const rabbit = await amqp.connect(config.rabbitUrl);
+  try {
+    const channel = await rabbit.createChannel();
+    try {
+      await channel.assertQueue(config.queue, { durable: true });
+      await channel.purgeQueue(config.queue);
+    } finally { await channel.close(); }
+  } finally { await rabbit.close(); }
+
+  const scylla = new cassandra.Client({ contactPoints: ['127.0.0.1'], protocolOptions: { port: 9042 }, localDataCenter: 'datacenter1' });
+  try {
+    await scylla.connect();
+    await scylla.execute(`DROP KEYSPACE IF EXISTS ${config.scyllaKeyspace}`);
+  } finally { await scylla.shutdown().catch(() => {}); }
   fs.rmSync(config.jtiFile, { force: true });
-  return { redisKeys: redisKeys.removed, redisKeysLeft: redisKeys.left, neo4jUsers: graph.users, neo4jStores: graph.stores, mongo: ids };
+  return { redisKeys: redisKeys.removed, redisKeysLeft: redisKeys.left, neo4jUsers: graph.users, neo4jStores: graph.stores, mongo: ids, rabbitQueuePurged: config.queue, scyllaKeyspaceDropped: config.scyllaKeyspace };
 }
 
 // ---------- Procesos hijos ----------
@@ -251,7 +366,6 @@ export function childEnv(config, extra) {
 }
 
 export function startStack(config, log = console.log) {
-  const redact = redactor(config);
   const logStream = fs.createWriteStream(config.logFile);
   const children = [];
 
@@ -263,16 +377,19 @@ export function startStack(config, log = console.log) {
       windowsHide: true,
     });
     const state = { name, child, lines: [], exited: null, waiters: [] };
-    const onData = chunk => {
-      for (const line of redact(chunk).split(/\r?\n/).filter(Boolean)) {
+    const emit = text => {
+      for (const line of text.split(/\r?\n/).filter(Boolean)) {
         logStream.write(`[${name}] ${line}\n`);
         state.lines.push(line);
         if (state.lines.length > 80) state.lines.shift();
         for (const w of state.waiters) if (w.pattern.test(line)) w.resolve();
       }
     };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
+    const outputStreams = [child.stdout, child.stderr].map(stream => ({ stream, decoder: new StringDecoder('utf8'), redactor: streamingRedactor(config) }));
+    for (const output of outputStreams) {
+      output.stream.on('data', chunk => emit(output.redactor.write(output.decoder.write(chunk))));
+      output.stream.on('end', () => emit(output.redactor.write(output.decoder.end()) + output.redactor.end()));
+    }
     child.on('exit', code => {
       state.exited = code ?? 'signal';
       for (const w of state.waiters) w.reject(new Error(`${name} terminó (código ${state.exited}) antes de estar listo.`));
@@ -309,7 +426,8 @@ export function startStack(config, log = console.log) {
     const audit = launch('auditAPI', 'services/auditAPI/src/index.js', {
       SCYLLADB_CONTACT_POINTS: '127.0.0.1',
       SCYLLADB_PORT: '9042',
-      SCYLLADB_KEYSPACE: 'auditoria',
+      SCYLLADB_DATACENTER: 'datacenter1',
+      SCYLLADB_KEYSPACE: config.scyllaKeyspace,
     });
     await Promise.all([
       waitForLine(api, /Seed OK/, 90_000),

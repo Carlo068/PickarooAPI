@@ -72,9 +72,11 @@ describe('formatApiError', () => {
   });
 
   test('Neo4j sin respuesta: SERVICE_UNAVAILABLE', () => {
-    const out = run(Object.assign(new Error('Neo4j no respondió a tiempo.'), { code: 'ServiceUnavailable' }));
+    const out = run(Object.assign(new Error('Neo4j bolt+routing://internal-host:7687 secret'), { code: 'ServiceUnavailable' }));
     assert.deepEqual(out.extensions, { code: 'SERVICE_UNAVAILABLE', service: 'RBAC' });
-    assert.equal(out.message, 'Neo4j no respondió a tiempo.');
+    assert.equal(out.message, 'El servicio de permisos no está disponible. Inténtalo de nuevo.');
+    assert.ok(!out.message.includes('internal-host'));
+    assert.ok(!out.message.includes('secret'));
   });
 
   test('sin originalError usa el propio error', () => {
