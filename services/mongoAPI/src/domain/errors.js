@@ -107,6 +107,10 @@ export const ERROR_CODES = {
   DELIVERY_ADDRESS_REQUIRED: { description: 'Una orden a domicilio necesita dirección de entrega.', fields: [] },
   USER_INACTIVE: { description: 'El usuario que compra está desactivado.', fields: [] },
   STORE_INACTIVE: { description: 'La sucursal de los artículos está desactivada.', fields: ['storeId', 'name'] },
+  INVALID_PICKUP_CONFIG: { description: 'La configuración de turnos de recogida no es válida.', fields: ['field'] },
+  PICKUP_UNAVAILABLE: { description: 'La sucursal no tiene turnos de recogida configurados.', fields: ['storeId'] },
+  SLOT_FULL: { description: 'El turno de recogida seleccionado ya no tiene cupo.', fields: ['storeId', 'startsAt'] },
+  PICKUP_SLOT_FOR_DELIVERY: { description: 'Una orden a domicilio no puede incluir un turno de recogida.', fields: [] },
   STORE_MISMATCH: {
     description: 'La sucursal indicada (`expectedStoreId`) no es la de los artículos (`itemsStoreId`): la compra es de la sucursal de sus artículos.',
     fields: ['expectedStoreId', 'itemsStoreId'],

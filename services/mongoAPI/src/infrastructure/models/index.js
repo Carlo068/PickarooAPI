@@ -17,7 +17,8 @@ import { ShoppingList } from './shopping-list.js';
 import { CommercialCollection } from './commercial-collection.js';
 import { Portfolio } from './portfolio.js';
 import { HomeBanner } from './home-banner.js';
+import { PickupSlot } from './pickup-slot.js';
 
-export { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner };
+export { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot };
 
-export const models = [User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner];
+export const models = [User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot];

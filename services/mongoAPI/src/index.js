@@ -13,7 +13,7 @@ import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.m
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 import { isInWindow, validateWindow, validateBannerTarget, sortByOrder, activeCatalogGroups, catalogGroupView } from './domain/promotion-content.js';
 
-import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, models } from './infrastructure/models/index.js';
+import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
 import {
   Product as ProductEntity,
@@ -43,6 +43,7 @@ import {
   round2,
 } from './domain/entities.js';
 import { DomainError, notFoundError } from './domain/errors.js';
+import { generatePickupSlots, validatePickupConfig } from './domain/pickup-slots.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
 import { formatApiError } from './infrastructure/format-error.js';
 import { redisClient, initRedis } from './infrastructure/redis-om.js';
@@ -515,8 +516,65 @@ async function assertMatchesQuote(quoteId, { mode, store }, priced) {
   }
 }
 
+async function listPickupSlots(storeId, days = 3) {
+  const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).exec() : null;
+  if (!store?.isActive) throw notFound('ACTIVE_STORE', storeId);
+  const config = store.pickupConfig;
+  if (!config?.enabled) return { configured: false, timeZone: config?.timeZone ?? 'America/Chihuahua', slots: [] };
+  const slots = generatePickupSlots(config, { now: new Date(), days });
+  if (!slots.length) return { configured: true, timeZone: config.timeZone, slots: [] };
+  const starts = slots.map(slot => slot.startsAt);
+  const reservations = await PickupSlot.find({ storeId: store._id, startsAt: { $in: starts } }).lean();
+  const byStart = new Map(reservations.map(slot => [slot.startsAt.toISOString(), slot]));
+  return { configured: true, timeZone: config.timeZone, slots: slots.map(slot => {
+    const reservation = byStart.get(slot.startsAt.toISOString());
+    const capacity = slot.capacity;
+    const remaining = Math.max(0, capacity - (reservation?.reserved ?? 0));
+    return { ...slot, capacity, remaining, available: remaining > 0 };
+  }) };
+}
+
+async function reservePickupSlot(store, requestedStart) {
+  const config = store.pickupConfig;
+  if (!config?.enabled) {
+    if (requestedStart) throw new DomainError('La sucursal no tiene turnos de recogida configurados.', 'PICKUP_UNAVAILABLE', { storeId: String(store._id) });
+    return null; // compatibilidad con órdenes de tiendas aún no configuradas
+  }
+  const candidates = generatePickupSlots(config, { now: new Date(), days: 3 });
+  let selected = candidates;
+  if (requestedStart) {
+    const start = new Date(requestedStart);
+    if (!Number.isFinite(start.getTime())) {
+      throw new DomainError('El turno de recogida seleccionado no es válido.', 'SLOT_FULL', { storeId: String(store._id), startsAt: null });
+    }
+    selected = candidates.filter(slot => slot.startsAt.getTime() === start.getTime());
+    if (!selected.length) throw new DomainError('El turno elegido ya no está disponible. Selecciona otro horario.', 'SLOT_FULL', { storeId: String(store._id), startsAt: start.toISOString() });
+  }
+  for (const slot of selected) {
+    const key = { storeId: store._id, startsAt: slot.startsAt };
+    try {
+      await PickupSlot.updateOne(key, { $setOnInsert: { ...key, capacity: config.capacityPerSlot, reserved: 0 } }, { upsert: true });
+    } catch (error) {
+      if (error?.code !== 11000) throw error; // otra solicitud creó el mismo contador
+    }
+    const reserved = await PickupSlot.findOneAndUpdate(
+      { ...key, reserved: { $lt: config.capacityPerSlot } },
+      { $set: { capacity: config.capacityPerSlot }, $inc: { reserved: 1 } },
+      { returnDocument: 'after' },
+    ).lean();
+    if (reserved) return slot.startsAt;
+  }
+  const startsAt = requestedStart ? new Date(requestedStart).toISOString() : null;
+  throw new DomainError('El turno de recogida seleccionado ya no tiene cupo.', 'SLOT_FULL', { storeId: String(store._id), startsAt });
+}
+
+async function releasePickupSlot(storeId, startsAt) {
+  if (!storeId || !startsAt) return;
+  await PickupSlot.updateOne({ storeId, startsAt, reserved: { $gt: 0 } }, { $inc: { reserved: -1 } });
+}
+
 // ---------- Crear una orden (createOrder y checkoutCart) ----------
-async function placeOrder({ userId, mode, storeId, address, addressId, items, notes, idempotencyKey, quoteId }, ctx) {
+async function placeOrder({ userId, mode, storeId, address, addressId, items, notes, idempotencyKey, quoteId, pickupSlotStart }, ctx) {
   if (idempotencyKey) {
     const existing = await Order.findOne({ userId: oid(userId), idempotencyKey });
     if (existing) return existing;
@@ -533,16 +591,21 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
   const priced = priceOrder({ mode, store, deliveryAddress, lines, requireAddress: true });
   if (quoteId) await assertMatchesQuote(quoteId, { mode, store }, priced);
 
-  // Primero se aparta el stock (atómico por producto) y después se guarda la orden.
-  const taken = await takeStock(priced.stockDemand);
+  if (mode === 'DELIVERY' && pickupSlotStart) throw new DomainError('Una orden a domicilio no puede elegir un turno de recogida.', 'PICKUP_SLOT_FOR_DELIVERY');
+  // Reserva de cupo y stock antes de guardar la orden. Ambos se liberan si la escritura falla.
+  let reservedSlot = null;
+  let taken = [];
   let order;
   try {
+    if (mode === 'PICKUP') reservedSlot = await reservePickupSlot(store, pickupSlotStart);
+    taken = await takeStock(priced.stockDemand);
     order = await Order.create({
       number: buildOrderNumber(),
       idempotencyKey: idempotencyKey || null,
       userId: user._id,
       storeId: store._id,
       mode,
+      pickupSlotStart: reservedSlot,
       deliveryAddress,
       items: priced.items,
       deliveryFee: priced.deliveryFee,
@@ -552,7 +615,8 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
       statusHistory: [statusChangeEntry('PENDING', ctx.currentUser?.id ? ctx.currentUser : { id: user._id, role: 'CUSTOMER' })],
     });
   } catch (err) {
-    await releaseStock(taken);
+    if (taken.length) await releaseStock(taken);
+    if (reservedSlot) await releasePickupSlot(store._id, reservedSlot);
     if (err.code === 11000 && idempotencyKey) return Order.findOne({ userId: user._id, idempotencyKey });
     throw err;
   }
@@ -751,7 +815,10 @@ async function finishStatusChange(order, previous, status, ctx) {
   // ni la respuesta. clear nunca lanza ni rechaza; si falla lo registra y el TTL limpia.
   if (previous === 'IN_DELIVERY') void locationStore.clear(order._id);
   // Repone el stock consumido, incluido el contenido de los paquetes.
-  if (status === 'CANCELLED') await releaseStock(stockDemand(order.items));
+  if (status === 'CANCELLED') {
+    await releaseStock(stockDemand(order.items));
+    if (order.mode === 'PICKUP') await releasePickupSlot(order.storeId, order.pickupSlotStart);
+  }
   emitEvent({
     type: 'ORDER_STATUS_CHANGED', category: CATEGORIES.ORDER, targetType: 'Order', targetId: order._id,
     reason: `${previous} → ${status}`,
@@ -1026,6 +1093,7 @@ const resolvers = {
       if (me?.role === 'OWNER' && !(me.ownedStoreIds ?? []).some(storeId => String(storeId) === String(id))) return null;
       return Store.findById(id).exec();
     },
+    pickupSlots: (_, { storeId, days }) => listPickupSlots(storeId, days),
 
     storeCatalog: async (_, { storeId, limit, offset }, ctx) => {
       const store = mongoose.isValidObjectId(storeId) ? await Store.findById(storeId).exec() : null;
@@ -1573,6 +1641,7 @@ const resolvers = {
     // ---------- Sucursales (stores:manage) ----------
     createStore: async (_, { input }, ctx) => {
       requirePermission(ctx, PERMISSIONS.STORES_MANAGE);
+      if (input.pickupConfig) validatePickupConfig(input.pickupConfig);
       const store = await Store.create(input);
       await syncStoreNode(store);
       emitEvent({ type: 'STORE_CREATED', category: CATEGORIES.ADMIN, targetType: 'Store', targetId: store._id, reason: store.name, metadata: { city: store.address?.city } }, ctx);
@@ -1584,6 +1653,7 @@ const resolvers = {
       if (denial) deny(denial);
       const before = await Store.findById(id);
       if (!before) throw notFound('STORE', id);
+      if (input.pickupConfig) validatePickupConfig(input.pickupConfig);
       const changes = diff(before.toObject(), input);
       const store = await Store.findByIdAndUpdate(id, input, { new: true, runValidators: true });
       await syncStoreNode(store);

@@ -143,11 +143,42 @@ type Store @key(fields: "id") {
   deliveryFee: Float!
   "Subtotal a partir del cual el reparto es gratis (null = nunca gratis)."
   freeDeliveryThreshold: Float
+  "Configuración de turnos de recogida por sucursal."
+  pickupConfig: PickupConfig!
   "Catálogo de la sucursal. Si está desactivada, vacío salvo para quien administra su catálogo o inventario."
   products(categoryId: ID, search: String, activeOnly: Boolean = true, limit: Int = 20, offset: Int = 0): [Product!]!
   packages(activeOnly: Boolean = true): [Package!]!
   "Categorías con al menos un producto activo en esta sucursal."
   categories: [Category!]!
+}
+
+type PickupHours {
+  dayOfWeek: Int!
+  open: String!
+  close: String!
+}
+
+type PickupConfig {
+  enabled: Boolean!
+  timeZone: String!
+  slotMinutes: Int!
+  capacityPerSlot: Int!
+  leadMinutes: Int!
+  hours: [PickupHours!]!
+}
+
+type PickupSlot {
+  startsAt: DateTime!
+  endsAt: DateTime!
+  capacity: Int!
+  remaining: Int!
+  available: Boolean!
+}
+
+type PickupAvailability {
+  configured: Boolean!
+  timeZone: String!
+  slots: [PickupSlot!]!
 }
 
 enum CollectionRule { CURATED CATEGORY ACTIVE_OFFERS BEST_SELLERS }
@@ -341,6 +372,8 @@ type Order @key(fields: "id") {
   number: String!
   user: User!
   mode: OrderMode!
+  "Inicio UTC del turno de recogida, si mode=PICKUP."
+  pickupSlotStart: DateTime
   store: Store!
   deliveryAddress: Location
   status: OrderStatus!
@@ -637,6 +670,7 @@ input StoreInput {
   schedule: String
   deliveryFee: Float = 0
   freeDeliveryThreshold: Float
+  pickupConfig: PickupConfigInput
 }
 
 input StoreUpdateInput {
@@ -647,6 +681,22 @@ input StoreUpdateInput {
   isActive: Boolean
   deliveryFee: Float
   freeDeliveryThreshold: Float
+  pickupConfig: PickupConfigInput
+}
+
+input PickupHoursInput {
+  dayOfWeek: Int!
+  open: String!
+  close: String!
+}
+
+input PickupConfigInput {
+  enabled: Boolean!
+  timeZone: String!
+  slotMinutes: Int!
+  capacityPerSlot: Int!
+  leadMinutes: Int!
+  hours: [PickupHoursInput!]!
 }
 
 "Partida de carrito: indicar productId O packageId."
@@ -677,6 +727,7 @@ input CreateOrderInput {
   idempotencyKey: String
   "Cotización que el cliente aceptó. Si los precios cambiaron, la compra se rechaza con PRICE_CHANGED y extensions.newQuote."
   quoteId: ID
+  pickupSlotStart: DateTime
 }
 
 "Compra el carrito del usuario autenticado (las partidas salen de Redis)."
@@ -689,6 +740,7 @@ input CheckoutCartInput {
   notes: String
   idempotencyKey: String
   quoteId: ID
+  pickupSlotStart: DateTime
 }
 
 input ShoppingListInput {
@@ -727,6 +779,8 @@ type Query {
 
   stores(activeOnly: Boolean = true): [Store!]!
   store(id: ID!): Store
+  "Próximos turnos de recogida de una sucursal activa; devuelve máximo 3 días y cupo vigente."
+  pickupSlots(storeId: ID!, days: Int = 3): PickupAvailability!
 
   "Contenido publicado de una sucursal, limitado a cinco banners elegibles."
   storefrontContent(storeId: ID!): StorefrontContent!
