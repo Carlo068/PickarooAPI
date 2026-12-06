@@ -2,8 +2,23 @@
 
 import mongoose from 'mongoose';
 import { round2 } from '../../domain/entities.js';
-import { text, optionalText, main } from './helpers.js';
+import { text, optionalText, main, sub, integer } from './helpers.js';
 import { location } from './location.js';
+
+const pickupHours = sub({
+  dayOfWeek: { ...integer(1), max: 7 }, // ISO-8601: Monday=1 ... Sunday=7
+  open: { type: String, required: true, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+  close: { type: String, required: true, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+});
+
+const pickupConfig = sub({
+  enabled: { type: Boolean, default: false },
+  timeZone: { type: String, trim: true, default: 'America/Chihuahua' },
+  slotMinutes: { ...integer(15), max: 240, default: 60 },
+  capacityPerSlot: { ...integer(1), max: 500, default: 10 },
+  leadMinutes: { ...integer(0), max: 10080, default: 60 },
+  hours: { type: [pickupHours], default: [] },
+});
 
 const store = main({
   name: text(120),
@@ -14,6 +29,7 @@ const store = main({
   // Configuración de reparto por sucursal (el diferenciador de Pickaroo)
   deliveryFee: { type: Number, default: 0, min: 0, set: round2 },
   freeDeliveryThreshold: { type: Number, default: null, min: 0, set: v => (v == null ? null : round2(v)) },
+  pickupConfig: { type: pickupConfig, default: () => ({}) },
 });
 store.index({ 'address.city': 1, isActive: 1 });
 

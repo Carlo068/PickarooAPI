@@ -219,6 +219,7 @@ input CheckoutCartInput {
   notes: String
   idempotencyKey: String
   quoteId: ID
+  pickupSlotStart: DateTime
 }
 
 enum CollectionRule {
@@ -308,6 +309,7 @@ input CreateOrderInput {
   Cotización que el cliente aceptó. Si los precios cambiaron, la compra se rechaza con PRICE_CHANGED y extensions.newQuote.
   """
   quoteId: ID
+  pickupSlotStart: DateTime
 }
 
 input CreateUserInput {
@@ -550,6 +552,9 @@ type Order {
   number: String!
   user: User!
   mode: OrderMode!
+
+  """Inicio UTC del turno de recogida, si mode=PICKUP."""
+  pickupSlotStart: DateTime
   store: Store!
   deliveryAddress: Location
   status: OrderStatus!
@@ -744,6 +749,50 @@ input PackageUpdateInput {
   items: [PackageItemInput!]
 }
 
+type PickupAvailability {
+  configured: Boolean!
+  timeZone: String!
+  slots: [PickupSlot!]!
+}
+
+type PickupConfig {
+  enabled: Boolean!
+  timeZone: String!
+  slotMinutes: Int!
+  capacityPerSlot: Int!
+  leadMinutes: Int!
+  hours: [PickupHours!]!
+}
+
+input PickupConfigInput {
+  enabled: Boolean!
+  timeZone: String!
+  slotMinutes: Int!
+  capacityPerSlot: Int!
+  leadMinutes: Int!
+  hours: [PickupHoursInput!]!
+}
+
+type PickupHours {
+  dayOfWeek: Int!
+  open: String!
+  close: String!
+}
+
+input PickupHoursInput {
+  dayOfWeek: Int!
+  open: String!
+  close: String!
+}
+
+type PickupSlot {
+  startsAt: DateTime!
+  endsAt: DateTime!
+  capacity: Int!
+  remaining: Int!
+  available: Boolean!
+}
+
 type Portfolio {
   id: ID!
   name: String!
@@ -898,6 +947,11 @@ type Query {
   store(id: ID!): Store
 
   """
+  Próximos turnos de recogida de una sucursal activa; devuelve máximo 3 días y cupo vigente.
+  """
+  pickupSlots(storeId: ID!, days: Int = 3): PickupAvailability!
+
+  """
   Contenido publicado de una sucursal, limitado a cinco banners elegibles.
   """
   storefrontContent(storeId: ID!): StorefrontContent!
@@ -1038,6 +1092,9 @@ type Store {
   """Subtotal a partir del cual el reparto es gratis (null = nunca gratis)."""
   freeDeliveryThreshold: Float
 
+  """Configuración de turnos de recogida por sucursal."""
+  pickupConfig: PickupConfig!
+
   """
   Catálogo de la sucursal. Si está desactivada, vacío salvo para quien administra su catálogo o inventario.
   """
@@ -1075,6 +1132,7 @@ input StoreInput {
   schedule: String
   deliveryFee: Float = 0
   freeDeliveryThreshold: Float
+  pickupConfig: PickupConfigInput
 }
 
 input StoreUpdateInput {
@@ -1085,6 +1143,7 @@ input StoreUpdateInput {
   isActive: Boolean
   deliveryFee: Float
   freeDeliveryThreshold: Float
+  pickupConfig: PickupConfigInput
 }
 
 type UnavailableCartLine {

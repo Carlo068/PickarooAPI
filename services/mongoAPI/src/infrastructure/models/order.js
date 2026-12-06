@@ -42,6 +42,7 @@ const order = main({
   userId: ref('User'),
   storeId: ref('Store'), // sucursal que surte: recoge ahí o reparte desde ahí
   mode: choice(ORDER_MODES),
+  pickupSlotStart: { type: Date, default: null }, // inicio UTC del horario elegido por el cliente
   deliveryAddress: { type: location, default: null }, // solo DELIVERY
   status: choice(ORDER_STATUSES, 'PENDING'),
   statusHistory: array(statusChange, STATUS_HISTORY_MAX),
