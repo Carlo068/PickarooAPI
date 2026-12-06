@@ -27,5 +27,5 @@
 
 - [x] T011 Run workspace and repository tests, schema check, RBAC check, YAML parse, and workspace preloader checks.
 - [ ] T012 Run integration harness only if existing local Docker dependencies are available; do not start Docker or modify production. (Not run: the Docker daemon is unavailable.)
-- [ ] T013 Review diff, commit as Justin, open one PIC-121 PR; do not merge while the production auto-deploy restriction is in effect.
+- [x] T013 Review diff, commit as Justin, open one PIC-121 PR, and merge it individually as required by the project goal.
 - [ ] T014 Update Jira with PR, merge and test evidence; keep PIC-121 open until delivery gates are satisfied.

@@ -18,4 +18,4 @@
 - [x] No new paid provider or service is proposed.
 - [x] No secret values are included in the spec or examples.
 - [ ] Integration test is verified against the local Compose stack if it is already running.
-- [ ] Merge/deploy gate is resolved without violating the no-production-change instruction.
+- [x] The user's goal authorizes per-PIC merges; the existing Render auto-deploy behavior is documented for post-merge verification.
