@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/index.js",
-    "start": "node src/index.js",
-    "migrate": "node src/migrate.js",
+    "dev": "node --import ../../scripts/preload-root-env.js --watch src/index.js",
+    "start": "node --import ../../scripts/preload-root-env.js src/index.js",
+    "migrate": "node --import ../../scripts/preload-root-env.js src/migrate.js",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

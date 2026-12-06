@@ -12,9 +12,10 @@
 
 import { createClient } from 'redis';
 import { Schema, Repository } from 'redis-om';
+import { redisConnectionUrl } from '../../../../scripts/hosted-env.mjs';
 
 // Por defecto, el Redis Stack de docker-compose.yml.
-const redisUrl = process.env.REDIS_URL || 'redis://default:pickaroo123@localhost:6379';
+const redisUrl = redisConnectionUrl();
 
 // disableOfflineQueue: sin conexión los comandos fallan al instante en lugar de
 // quedarse esperando; el cliente reintenta conectarse en segundo plano.

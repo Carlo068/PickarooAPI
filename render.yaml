@@ -18,10 +18,31 @@ services:
         generateValue: true
       - key: MONGODB_URI
         sync: false
+      # Optional overrides when the full URI does not contain database/credentials.
+      - key: MONGODB_DATABASE
+        value: ""
+      - key: MONGODB_USER
+        value: ""
+      - key: MONGODB_PASSWORD
+        value: ""
       - key: REDIS_URL
         sync: false
+      # Alternative to REDIS_URL. The application builds redis:// or rediss://.
+      - key: REDIS_HOST
+        value: ""
+      - key: REDIS_PORT
+        value: ""
+      - key: REDIS_TLS
+        value: ""
+      - key: REDIS_USERNAME
+        value: ""
+      - key: REDIS_PASSWORD
+        value: ""
       - key: NEO4J_URI
         sync: false
+      - key: NEO4J_USERNAME
+        value: ""
+      # Kept for existing Render environments; NEO4J_USERNAME takes precedence.
       - key: NEO4J_USER
         sync: false
       - key: NEO4J_PASSWORD
@@ -33,10 +54,39 @@ services:
       - key: CUSTOMER_WEB_URL
         sync: false
       # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
-      # en el panel de Render, RABBITMQ_URL, SCYLLADB_CONTACT_POINTS, SCYLLADB_USERNAME, SCYLLADB_PASSWORD,
-      # SCYLLADB_DATACENTER, SCYLLADB_SSL=true y SCYLLADB_CREATE_KEYSPACE=false (ver README).
+      # en el panel de Render, RABBITMQ_URL y SCYLLA_HOST/PORT/USERNAME/PASSWORD/KEYSPACE/TLS.
+      # El centro de datos se detecta; SCYLLADB_* permanece como alias compatible (ver README).
       - key: AUDIT_ENABLED
         value: "false"
+      # Optional connection forms for hosted audit services.
+      - key: RABBITMQ_URL
+        value: ""
+      - key: RABBITMQ_HOST
+        value: ""
+      - key: RABBITMQ_PORT
+        value: ""
+      - key: RABBITMQ_USERNAME
+        value: ""
+      - key: RABBITMQ_PASSWORD
+        value: ""
+      - key: RABBITMQ_VHOST
+        value: ""
+      - key: RABBITMQ_TLS
+        value: ""
+      - key: SCYLLA_HOST
+        value: ""
+      - key: SCYLLA_PORT
+        value: ""
+      - key: SCYLLA_USERNAME
+        value: ""
+      - key: SCYLLA_PASSWORD
+        value: ""
+      - key: SCYLLA_KEYSPACE
+        value: ""
+      - key: SCYLLA_TLS
+        value: ""
+      - key: SCYLLA_DATACENTER
+        value: ""
       # Datos de demostración (SEED=true): añadir SEED=true a mano solo en el primer despliegue y luego ponerlo en false.
       # Con NODE_ENV=production el seed exige TODAS estas contraseñas (si falta alguna, se omite y se registra el error).
       - key: SEED_ADMIN_PASSWORD

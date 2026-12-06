@@ -20,7 +20,7 @@
 import { createHash } from 'crypto';
 import cassandra from 'cassandra-driver';
 import { GraphQLError } from 'graphql';
-import { scyllaConfig } from './scylla-options.js';
+import { detectScyllaDataCenter, scyllaConfig, scyllaConfigForDataCenter } from './scylla-options.js';
 
 const { LocalDate, TimeUuid } = cassandra.types;
 
@@ -83,22 +83,30 @@ const RETRY_MS = 5000;
 
 // ScyllaDB tarda en arrancar: se reintenta hasta conectar y luego se avisa con onReady.
 export async function initScylla(onReady) {
-  const bootstrap = new cassandra.Client(config.clientOptions);
+  let bootstrap = null;
+  let audit = null;
   try {
-    if (config.createKeyspace) {
+    const activeConfig = config.localDataCenter
+      ? config
+      : scyllaConfigForDataCenter(config, await detectScyllaDataCenter(config));
+    bootstrap = new cassandra.Client(activeConfig.clientOptions);
+    if (activeConfig.createKeyspace) {
       await bootstrap.connect();
-      await bootstrap.execute(config.createKeyspaceCql);
+      await bootstrap.execute(activeConfig.createKeyspaceCql);
     }
     await bootstrap.shutdown();
+    bootstrap = null;
 
-    const audit = new cassandra.Client({ ...config.clientOptions, keyspace: KEYSPACE });
+    audit = new cassandra.Client({ ...activeConfig.clientOptions, keyspace: KEYSPACE });
     await audit.connect();
     for (const ddl of TABLES) await audit.execute(ddl);
     client = audit;
+    audit = null;
     console.log(`🗄️  ScyllaDB conectado. Keyspace "${KEYSPACE}" y tablas de auditoría listos.`);
     await onReady?.();
   } catch (err) {
-    await bootstrap.shutdown().catch(() => {});
+    await bootstrap?.shutdown().catch(() => {});
+    await audit?.shutdown().catch(() => {});
     console.warn(`⚠️  ScyllaDB no disponible (${err.message}). Reintento en ${RETRY_MS / 1000}s; los eventos esperan en RabbitMQ.`);
     setTimeout(() => initScylla(onReady), RETRY_MS);
   }

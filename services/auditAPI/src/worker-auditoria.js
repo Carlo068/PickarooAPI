@@ -28,6 +28,7 @@ import { createHash } from 'crypto';
 import amqp from 'amqplib';
 import { saveEvent } from './scylla.js';
 import { queueName, prefetchCount } from './queue.js';
+import { rabbitMqConnectionUrl } from '../../../scripts/hosted-env.mjs';
 
 const QUEUE = queueName();
 const RETRY_MS = 5000;
@@ -156,7 +157,7 @@ export async function handleMessage(channel, msg, {
 // Todo lo externo es inyectable para probarlo sin broker.
 export function createConsumer({
   connect = amqp.connect, queue = QUEUE, prefetch = PREFETCH, retryMs = RETRY_MS, handle = handleMessage,
-  setTimer = setTimeout, url = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672',
+  setTimer = setTimeout, url = rabbitMqConnectionUrl(),
   log = console.log, warn = console.warn, error = console.error,
 } = {}) {
   let starting = false;

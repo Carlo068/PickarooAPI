@@ -46,6 +46,7 @@ El plan de diseño de roles y bitácora está en [docs/PLAN-neo4j-scylladb.md](d
 ```text
 PickarooAPI/
 ├── README.md
+├── .env.example                  configuración compartida de desarrollo
 ├── package.json
 ├── docker-compose.yml
 ├── render.yaml                   Blueprint de Render (sección 15)
@@ -122,7 +123,7 @@ PickarooAPI/
                     └── shopping-list.js
 ```
 
-Los archivos `.env` son configuración local y están excluidos de Git.
+Los archivos `.env` son configuración local y están excluidos de Git. Para `npm start`, `npm run dev` y los comandos de cada workspace, copia `.env.example` a `.env` en la raíz: los tres procesos cargan ese archivo. Las variables ya presentes en el shell (incluidas las de Render) tienen prioridad. Las plantillas `.env.example` por servicio siguen disponibles para ejecuciones directas antiguas.
 
 ## 2. Responsabilidades de mongoAPI
 
@@ -631,7 +632,7 @@ Los pedidos se conservan en su propia colección para que el historial de un usu
 
 Antes del marketplace los productos y paquetes no tenían sucursal. La migración `backfillCatalogStores` (`infrastructure/migrations.js`; la decisión pura es `planCatalogStoreBackfill` en `domain/migrations.js`) asigna todo producto y paquete sin `storeId` a la **sucursal activa más antigua por `createdAt`** y registra cuántos cambió (`🧭 Migración storeId: productos N, paquetes M → "Sucursal"`).
 
-- Corre en cada arranque de mongoAPI, después de `syncIndexes()` y antes del seed, y también sola con `npm run migrate` (usa el `MONGODB_URI` del `.env` de mongoAPI; no arranca la API).
+- Corre en cada arranque de mongoAPI, después de `syncIndexes()` y antes del seed, y también sola con `npm run migrate` (usa `MONGODB_URI` y los campos de base de datos del `.env` raíz; los archivos por servicio siguen admitidos; no arranca la API).
 - Es idempotente: una segunda corrida cambia 0 documentos.
 - Si hay sucursales pero ninguna está activa, usa la más antigua y registra una advertencia: sus artículos quedan ocultos al público hasta reactivar esa sucursal.
 - Si hay artículos sin sucursal y no existe ninguna sucursal, registra una advertencia y los deja así: no se listan (`products` y `packages` solo muestran artículos de sucursales activas) y no se pueden comprar (`ITEM_WITHOUT_STORE`) hasta crear una sucursal y volver a correrla.
@@ -1000,7 +1001,7 @@ Línea del worker por cada evento (los campos van sin saltos de línea ni caract
 
 #### Cómo comprobar cada fila de validación
 
-Requisitos: `docker compose up -d`, las dependencias instaladas y `SEED=true` en `services/mongoAPI/.env` la primera vez (usuarios de la sección 11). Panel de RabbitMQ: `http://localhost:15672/`, usuario `guest`, contraseña `guest` (las de `docker-compose.yml`). Las peticiones van al Gateway (`http://localhost:4000/`); abajo, con `curl`:
+Requisitos: `docker compose up -d`, las dependencias instaladas y `SEED=true` en el `.env` raíz la primera vez (usuarios de la sección 11). Panel de RabbitMQ: `http://localhost:15672/`, usuario `guest`, contraseña `guest` (las de `docker-compose.yml`). Las peticiones van al Gateway (`http://localhost:4000/`); abajo, con `curl`:
 
 ```bash
 # Login con la contraseña equivocada
@@ -1038,7 +1039,9 @@ El proyecto utiliza workspaces para `gateway` y `services/*`. También existe `n
 
 ### Variables de mongoAPI
 
-Crear **`services/mongoAPI/.env`**:
+Para el arranque habitual, copia la plantilla raíz **`.env.example`** a **`.env`** y define los valores de los servicios allí. Las opciones siguientes describen las variables de mongoAPI; también se aceptan en los archivos locales por servicio para conservar compatibilidad con ejecuciones antiguas.
+
+Crear **`services/mongoAPI/.env`** solo si ejecutas el servicio directamente sin el preloader raíz:
 
 ```dotenv
 MONGODB_URI=mongodb://admin:CONTRASENA_DEL_COMPOSE@localhost:27017/pickaroodb?authSource=admin
@@ -1063,7 +1066,7 @@ Neo4j (los valores de respaldo coinciden con el Compose):
 
 ```dotenv
 NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
+NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=pickaroo123
 ```
 
@@ -1073,13 +1076,13 @@ Opcionales: `CACHE_TTL_PRODUCT` (120), `CACHE_TTL_USER` (3600), `DRIVER_LOCATION
 
 ### Variables de auditAPI
 
-auditAPI lee **`services/auditAPI/.env`** y, para lo que no defina, **`services/mongoAPI/.env`**: así comparte `JWT_SECRET` y `REDIS_URL` sin copiarlos. En producción ambos servicios deben recibir el mismo `JWT_SECRET`.
+El arranque habitual comparte `JWT_SECRET` y `REDIS_URL` desde el `.env` raíz. Si ejecutas auditAPI directamente, conserva compatibilidad con **`services/auditAPI/.env`** y con los valores faltantes de **`services/mongoAPI/.env`**. En producción ambos servicios deben recibir el mismo `JWT_SECRET`.
 
 ```dotenv
 PORT_AUDITORIA=4003
-SCYLLADB_CONTACT_POINTS=127.0.0.1
-SCYLLADB_PORT=9042
-SCYLLADB_KEYSPACE=auditoria
+SCYLLA_HOST=127.0.0.1
+SCYLLA_PORT=9042
+SCYLLA_KEYSPACE=auditoria
 RABBITMQ_URL=amqp://guest:guest@localhost:5672
 # RABBITMQ_QUEUE=eventos-seguridad  (por omisión; debe ser el mismo valor que en mongoAPI)
 # RABBITMQ_PREFETCH=50              (por omisión)
@@ -1091,7 +1094,7 @@ El valor de respaldo del código es `mongodb://localhost:27017/pickaroodb`, sin 
 
 ### Variables del Gateway
 
-Crear **`gateway/.env`**:
+Crear **`gateway/.env`** solo para ejecutar el gateway directamente sin el preloader raíz:
 
 ```dotenv
 PORT_GATEWAY=4000
@@ -1099,7 +1102,7 @@ PORT_CAMPAMENTOS=4001
 PORT_AUDITORIA=4003
 ```
 
-`PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Debe coincidir en ambos archivos. Al ejecutar los scripts mediante workspaces, cada proceso carga su `.env` desde su propio directorio; un `.env` en la raíz no sustituye automáticamente estos archivos.
+`PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Con `npm run dev`, un solo `.env` raíz se comparte entre procesos; los archivos por servicio solo completan valores ausentes.
 
 ### Levantar servicios
 
@@ -1190,7 +1193,7 @@ docker compose down
 
 ## 11. Datos de demostración
 
-Para habilitar el seed, establecer `SEED=true` en el `.env` de mongoAPI y reiniciar ese proceso. La carga se ejecuta después de iniciar el servidor, por lo que debe esperarse al mensaje `Seed OK` antes de consultar los ejemplos.
+Para habilitar el seed, establecer `SEED=true` en el `.env` raíz y reiniciar el proceso. La carga se ejecuta después de iniciar el servidor, por lo que debe esperarse al mensaje `Seed OK` antes de consultar los ejemplos.
 
 En una base vacía crea dos negocios independientes del marketplace:
 
@@ -1452,7 +1455,7 @@ URLs del gateway para los clientes:
 
 El CORS del gateway está abierto por omisión; en un despliegue se restringe con `CORS_ORIGIN` (lista separada por comas, sección 15).
 
-Para configurar cada servicio se puede copiar su plantilla: `gateway/.env.example`, `services/mongoAPI/.env.example` y `services/auditAPI/.env.example` (a `.env` en la misma carpeta). Los secretos son marcadores de posición que deben sustituirse.
+La configuración recomendada es copiar `.env.example` a `.env` en la raíz; así los tres procesos comparten una sola configuración. Las plantillas por servicio siguen disponibles para ejecución directa y compatibilidad. Los secretos son marcadores de posición que deben sustituirse.
 
 ## 14. Alcance y consideraciones de mantenimiento
 
@@ -1485,11 +1488,11 @@ La API completa (Gateway, mongoAPI y auditAPI) corre como **un solo Web Service 
 
 | Función | Servicio gratuito | Variable | Formato de ejemplo |
 |---|---|---|---|
-| MongoDB | MongoDB Atlas M0 | `MONGODB_URI` | `mongodb+srv://USUARIO:CONTRASENA@cluster0.xxxxx.mongodb.net/pickaroodb?retryWrites=true&w=majority` |
-| Redis Stack (sesiones, carrito, caché; necesita los módulos JSON y Search para Redis OM) | Redis Cloud | `REDIS_URL` | `redis://default:CONTRASENA@host:puerto` o `rediss://...` si la base usa TLS |
-| Neo4j (roles y permisos) | Neo4j AuraDB Free | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | `neo4j+s://xxxxxxxx.databases.neo4j.io` |
-| RabbitMQ (eventos de auditoría) | CloudAMQP (plan Little Lemur) | `RABBITMQ_URL` | `amqps://USUARIO:CONTRASENA@host/vhost` |
-| ScyllaDB (bitácora), opcional | ScyllaDB Cloud | `SCYLLADB_*` | ver la tabla de variables |
+| MongoDB | MongoDB Atlas | `MONGODB_URI`, `MONGODB_DATABASE`, `MONGODB_USER`, `MONGODB_PASSWORD` | URI completa preferida; los demás campos son opcionales |
+| Redis Stack (sesiones, carrito, caché; necesita JSON y Search para Redis OM) | Redis compatible | `REDIS_URL` o `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS` | URL nativa `redis://` o `rediss://`; también acepta credenciales separadas |
+| Neo4j (roles y permisos) | Neo4j AuraDB | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE` | `NEO4J_USER` sigue aceptado como alias anterior |
+| RabbitMQ (eventos de auditoría) | RabbitMQ compatible | `RABBITMQ_URL` o `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST`, `RABBITMQ_TLS` | Una URL completa tiene prioridad |
+| ScyllaDB (bitácora), opcional | ScyllaDB Cloud | `SCYLLA_HOST`, `SCYLLA_PORT`, `SCYLLA_USERNAME`, `SCYLLA_PASSWORD`, `SCYLLA_KEYSPACE`, `SCYLLA_TLS` | El centro de datos se detecta al conectar si no se especifica |
 
 En Atlas, **Network Access** debe permitir `0.0.0.0/0`: Render gratuito no tiene IP de salida fija. Crear un usuario de base de datos con permisos de lectura y escritura sobre `pickaroodb`.
 
@@ -1516,15 +1519,15 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 |---|---|---|
 | `NODE_ENV` | `production` | Quita el stacktrace de las respuestas de error y desactiva la introspección de Apollo. |
 | `JWT_SECRET` | cadena larga aleatoria | Un solo valor: lo comparten los tres procesos. El Blueprint lo genera. |
-| `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | |
-| `REDIS_URL` | URL de Redis Cloud | `rediss://` si usa TLS. |
-| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | datos de AuraDB | `NEO4J_DATABASE` solo si no es `neo4j`. |
-| `RABBITMQ_URL` | URL `amqps://...` de CloudAMQP | Solo con `AUDIT_ENABLED=true`. Si la auditoría está desactivada, déjala sin definir: nadie consumiría la cola y se llenaría (los eventos se omiten con un aviso al arrancar). |
+| `MONGODB_URI` | URI `mongodb+srv://...` de Atlas | `MONGODB_DATABASE` permite fijar la base; `MONGODB_USER` y `MONGODB_PASSWORD` complementan la conexión si hace falta. |
+| `REDIS_URL` | URL nativa de Redis | También admite `REDIS_HOST`, `REDIS_PORT`, `REDIS_TLS` y credenciales separadas. Una URL completa tiene prioridad. |
+| `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` | datos de AuraDB | `NEO4J_USER` se mantiene como alias heredado; `NEO4J_DATABASE` solo si no es `neo4j`. |
+| `RABBITMQ_URL` | URL completa de RabbitMQ | Alternativa: `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` y `RABBITMQ_TLS`. Solo se necesita para auditoría activa. |
 | `AUDIT_ENABLED` | `true` o `false` | `false` (por omisión en el Blueprint) quita el subgrafo `auditoria` del Gateway y `npm start` no arranca auditAPI; no hace falta ScyllaDB. Las consultas de la bitácora (`auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary`) dejan de existir en la API en ejecución; `schema/api.graphql` no cambia porque se genera sin conexión y sigue listando las operaciones de auditoría, así que **los clientes (app y dashboard) deben ocultar la pantalla de auditoría cuando `AUDIT_ENABLED=false`**. |
-| `SCYLLADB_CONTACT_POINTS` | hosts separados por comas | Con `AUDIT_ENABLED=true`. |
-| `SCYLLADB_USERNAME`, `SCYLLADB_PASSWORD` | credenciales del clúster | Activan `PlainTextAuthProvider`. |
-| `SCYLLADB_DATACENTER` | centro de datos local, p. ej. `AWS_US_EAST_1` | Por omisión `datacenter1`. |
-| `SCYLLADB_SSL` | `true` | TLS verificando el certificado. `SCYLLADB_SSL_REJECT_UNAUTHORIZED=false` lo desactiva de forma explícita. |
+| `SCYLLA_HOST`, `SCYLLA_PORT` | host(s) y puerto | Con `AUDIT_ENABLED=true`; se aceptan varios hosts separados por comas. `SCYLLADB_CONTACT_POINTS` y `SCYLLADB_PORT` siguen funcionando. |
+| `SCYLLA_USERNAME`, `SCYLLA_PASSWORD` | credenciales del clúster | Activan `PlainTextAuthProvider`; `SCYLLADB_USERNAME/PASSWORD` siguen funcionando. |
+| `SCYLLA_DATACENTER` | centro de datos local opcional | Si se omite para un endpoint alojado, se consulta `system.local` antes de crear el cliente normal. `SCYLLADB_DATACENTER` sigue funcionando. |
+| `SCYLLA_TLS` | `true` | TLS verificando certificados; también se acepta `SCYLLADB_SSL`. El opt-out explícito sigue siendo `SCYLLADB_SSL_REJECT_UNAUTHORIZED=false`. |
 | `SCYLLADB_CREATE_KEYSPACE` | `false` | Omite `CREATE KEYSPACE` (el keyspace debe existir; las tablas sí se crean). Por omisión `true`. |
 | `SCYLLADB_KEYSPACE`, `SCYLLADB_REPLICATION_CLASS`, `SCYLLADB_REPLICATION_FACTOR` | `auditoria`, `SimpleStrategy`, `1` | Solo si el keyspace lo crea la API. Con `NetworkTopologyStrategy` replica en `SCYLLADB_DATACENTER`. |
 | `SEED` | `true` solo en el primer despliegue; después `false` | Carga los datos de demostración (la sección 11 explica las cuentas). Es idempotente, pero no hace falta repetirlo. |
@@ -1533,7 +1536,7 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 | `CORS_ORIGIN` | orígenes separados por comas | Sin definir, CORS queda abierto. Ejemplo: la URL del dashboard. Se ignora la barra final de cada origen. |
 | `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |
 
-El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; las plantillas `.env.example` de cada carpeta las documentan.
+El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; la plantilla raíz y las plantillas heredadas por servicio las documentan.
 
 ### Limitaciones del plan gratuito
 

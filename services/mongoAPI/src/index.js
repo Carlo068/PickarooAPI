@@ -8,6 +8,7 @@ import { startStandaloneServer } from '@apollo/server/standalone';
 import { buildSubgraphSchema } from '@apollo/subgraph';
 import { GraphQLScalarType, Kind, parse } from 'graphql';
 import mongoose from 'mongoose';
+import { mongoConnection } from '../../../scripts/hosted-env.mjs';
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 import { isInWindow, validateWindow, validateBannerTarget, sortByOrder } from './domain/promotion-content.js';
 
@@ -69,8 +70,8 @@ const typeDefs = parse(fs.readFileSync(path.join(__dirname, 'schema.graphql'), '
 // ------------------------------------------------------------
 // Infraestructura: MongoDB
 // ------------------------------------------------------------
-const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/pickaroodb';
-await mongoose.connect(mongoUri);
+const mongo = mongoConnection();
+await mongoose.connect(mongo.uri, mongo.options);
 console.log('✅ MongoDB (pickaroodb) conectado.');
 await Promise.all(models.map(m => m.syncIndexes().catch(err => console.warn(`Índices de ${m.modelName}:`, err.message))));
 // Una entrega activa por repartidor depende de este índice (models/order.js). Si no
