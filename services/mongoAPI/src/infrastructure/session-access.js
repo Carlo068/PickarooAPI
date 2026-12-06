@@ -3,7 +3,7 @@ export const sessionKey = jti => `${SESSION_PREFIX}${jti}`;
 export const userSessionsKey = userId => `user:${userId}:sessions`;
 export const inactiveUserKey = userId => `user:${userId}:inactive`;
 
-function parseSession(raw) {
+export function parseSession(raw) {
   if (!raw?.startsWith('{')) return null;
   try { return JSON.parse(raw); } catch { return null; }
 }

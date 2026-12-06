@@ -54,7 +54,7 @@ import {
   generateGraceNonce, successorRefreshToken, newGraceRecord, parseGraceRecord, refreshUnavailableService,
 } from './domain/refresh-tokens.js';
 import { createRefreshStore, withSessionErrors, guardSessions, sessionsUnavailable } from './infrastructure/refresh-store.js';
-import { activeSessionForUser, inactiveUserKey, SESSION_PREFIX, sessionKey, userSessionsKey } from './infrastructure/session-access.js';
+import { activeSessionForUser, inactiveUserKey, parseSession, SESSION_PREFIX, sessionKey, userSessionsKey } from './infrastructure/session-access.js';
 import { withRedisLeaseLock } from './infrastructure/redis-lease-lock.js';
 
 const SESSION_TTL_SECONDS = parseInt(process.env.JWT_TTL_SECONDS) || 3600;

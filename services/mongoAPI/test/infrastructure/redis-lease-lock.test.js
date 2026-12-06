@@ -31,8 +31,8 @@ test('serializes session creation and account deactivation for the same user', a
     running -= 1;
     return label;
   });
-  const outcomes = await Promise.allSettled([task('login'), task('deactivate')]);
-  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+  const outcomes = await Promise.all([task('login'), task('deactivate')]);
+  assert.deepEqual(outcomes, ['login', 'deactivate']);
   assert.equal(maximum, 1);
   assert.equal(redis.leases.size, 0);
 });
