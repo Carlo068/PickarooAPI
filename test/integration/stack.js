@@ -31,11 +31,12 @@ import { fileURLToPath } from 'url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // Las dependencias son las de mongoAPI (mongoose, neo4j-driver, redis).
 const require = createRequire(path.join(ROOT, 'services', 'mongoAPI', 'package.json'));
+const requireAudit = createRequire(path.join(ROOT, 'services', 'auditAPI', 'package.json'));
 const mongoose = require('mongoose');
 const neo4j = require('neo4j-driver');
 const { createClient } = require('redis');
 const amqp = require('amqplib');
-const cassandra = require('cassandra-driver');
+const cassandra = requireAudit('cassandra-driver');
 
 const env = process.env;
 const int = (v, fallback) => parseInt(v, 10) || fallback;
