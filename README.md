@@ -681,9 +681,22 @@ items: [
 
 ### Imágenes
 
-`imageUrl` está disponible en productos y paquetes. Permite guardar y consultar una URL externa, por ejemplo de Cloudinary. La API no sube archivos ni almacena los bytes de la imagen.
+`imageUrl` está disponible en productos y paquetes. El subgrafo `mongoAPI` carga los archivos a Cloudinary; los clientes nunca reciben credenciales de almacenamiento. La mutación `uploadCatalogImage(storeId, dataUrl)` requiere el permiso `catalog:manage` sobre esa sucursal y devuelve una URL HTTPS y un `publicId`. La API valida imágenes JPEG, PNG, WebP y GIF con un máximo de 5 MB y comprueba que la firma del contenido corresponda al tipo declarado.
 
-Mongoose limita la longitud a 500 caracteres y elimina espacios en los extremos; no valida que el texto sea una URL HTTPS ni comprueba que la imagen exista.
+La carga y el guardado del producto son dos pasos: primero se sube el archivo, y después se guarda la URL devuelta en `createProduct`, `updateProduct`, `createPackage` o `updatePackage`. Al editar un producto de otra sucursal, la autorización se comprueba con la sucursal propietaria del producto; no se debe confiar en el `storeId` enviado por el cliente. `imageUrl` se sirve a los clientes desde el campo del catálogo; si no hay URL o la imagen no carga, cada cliente debe conservar su estado visual de reemplazo.
+
+Ejemplo para obtener una URL cargada:
+
+```graphql
+mutation UploadCatalogImage($storeId: ID!, $dataUrl: String!) {
+  uploadCatalogImage(storeId: $storeId, dataUrl: $dataUrl) {
+    url
+    publicId
+  }
+}
+```
+
+El `dataUrl` debe contener una imagen en base64. Guarda `url` como `imageUrl` en la mutación de producto o paquete que corresponda. Si el guardado posterior falla, la carga puede dejar un recurso huérfano en Cloudinary; la API no expone actualmente una mutación para borrarlo.
 
 ## 5. Descuentos
 
