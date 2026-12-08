@@ -82,6 +82,17 @@ export function passwordRecoveryCompletedEvent({ user }) {
   };
 }
 
+// Solicitud de alta de tienda enviada. Solo el id: ni correo, ni RFC, ni CURP, ni datos bancarios.
+// El solicitante no tiene cuenta (actorId ANONYMOUS).
+export function storeApplicationSubmittedEvent({ applicationId }) {
+  return {
+    type: 'STORE_APPLICATION_SUBMITTED', category: CATEGORIES.ADMIN,
+    targetType: 'StoreApplication', targetId: applicationId,
+    reason: 'Solicitud de alta de tienda enviada',
+    metadata: { applicationId: String(applicationId) },
+  };
+}
+
 export function storeOwnerChangedEvent({ storeId, storeName, userId, previousOwnerIds = [] }) {
   return {
     type: 'STORE_OWNER_CHANGED', category: CATEGORIES.ADMIN,

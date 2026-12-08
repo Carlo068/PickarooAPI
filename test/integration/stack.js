@@ -370,7 +370,7 @@ export async function cleanup(config) {
 // inexistente para que mongoAPI y el gateway no lean los .env del dev.
 export function childEnv(config, extra) {
   const base = { ...env };
-  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_)/.test(k)) delete base[k];
+  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_|STORE_APPLICATION_)/.test(k)) delete base[k];
   return {
     ...base,
     DOTENV_CONFIG_PATH: path.join(os.tmpdir(), 'pickaroo-it-no-dotenv'),
@@ -386,6 +386,8 @@ export function childEnv(config, extra) {
     REDIS_URL: config.redisUrl,
     RABBITMQ_URL: config.rabbitUrl,
     RABBITMQ_QUEUE: config.queue,
+    // Alta de tiendas con la llave de desarrollo pública (store-application.test.js calcula el mismo HMAC).
+    STORE_APPLICATION_ALLOW_DEV_KEY: 'true',
     ...extra,
   };
 }
