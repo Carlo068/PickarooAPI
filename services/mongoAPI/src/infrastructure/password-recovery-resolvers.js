@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { DomainError } from '../domain/errors.js';
+import { assertValidNewPassword } from '../domain/password-policy.js';
 import {
   consumePasswordRecoveryLimit, createPasswordRecoveryToken, hashPasswordRecoveryToken,
-  isValidResetPassword, isWellFormedPasswordRecoveryToken, isWellFormedRecoveryEmail,
+  isWellFormedPasswordRecoveryToken, isWellFormedRecoveryEmail,
   normalizeRecoveryEmail, passwordRecoveryLimitKey, PASSWORD_RECOVERY_EMAIL_LIMIT,
   PASSWORD_RECOVERY_IP_LIMIT, PASSWORD_RECOVERY_TTL_MS, PASSWORD_RESET_IP_LIMIT,
   PASSWORD_RESET_TOKEN_LIMIT,
@@ -76,10 +77,7 @@ export function createPasswordRecoveryResolvers({
     },
 
     resetPassword: async (_, { token, newPassword }, ctx) => {
-      if (!isValidResetPassword(newPassword)) {
-        if (typeof newPassword !== 'string' || newPassword.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
-        throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
-      }
+      assertValidNewPassword(newPassword);
       const tokenHash = hashPasswordRecoveryToken(typeof token === 'string' ? token.slice(0, 256) : '');
       const ip = String(ctx.ip || 'unknown').slice(0, 256);
       const [ipAllowed, tokenAllowed] = await Promise.all([

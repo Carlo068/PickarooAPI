@@ -20,6 +20,7 @@ export const ERROR_CODES = {
   },
   LAST_ACTIVE_ADMIN: { description: 'La operación dejaría el sistema sin un administrador activo.', fields: [] },
   INVALID_CREDENTIALS: { description: 'Usuario o correo incorrectos, contraseña incorrecta o cuenta desactivada (no se distingue a propósito).', fields: [] },
+  EMAIL_NOT_VERIFIED: { description: 'La contraseña es correcta pero el correo de la cuenta aún no se verificó; se puede pedir el reenvío del correo de verificación. Solo se devuelve con la contraseña correcta.', fields: [] },
   INVALID_REFRESH_TOKEN: {
     description: 'El refresh token no existe, venció, fue revocado, es de una familia ya cerrada o su cuenta está desactivada (no se distingue a propósito); hay que iniciar sesión con la contraseña.',
     fields: [],

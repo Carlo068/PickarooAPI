@@ -263,7 +263,8 @@ export async function revokeUserSessions(redisClient, userId) {
 }
 
 // ---------- Resolvers ----------
-export const createAuthResolvers = redisClient => {
+// `emit` (por omisión emitEvent) permite a las pruebas capturar los eventos de login.
+export const createAuthResolvers = (redisClient, emit = emitEvent) => {
   const refreshStore = refreshStoreOf(redisClient);
 
   // Mismo error para token desconocido, vencido, revocado o de una cuenta desactivada;
@@ -430,17 +431,17 @@ export const createAuthResolvers = redisClient => {
         // Un "correo" de más de 320 caracteres no puede existir: mismo error que cualquier credencial mala,
         // sin buscarlo ni gastar scrypt (y sin que el texto hostil llegue a la bitácora completo).
         if (email.length > MAX_EMAIL_LENGTH) {
-          emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
+          emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
         if (typeof input.password !== 'string' || input.password.length > 1024) {
-          emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
+          emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
         const candidate = await User.findOne({ email }).select('_id');
         if (!candidate) {
           verifyPassword(input.password, undefined); // mismo trabajo de contraseña para correos inexistentes
-          emitEvent(loginFailedEvent({ user: null, valid: false, email }), ctx);
+          emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
         // Login y cierre administrativo comparten un lock por usuario. Así un login
@@ -463,7 +464,11 @@ export const createAuthResolvers = redisClient => {
             }
           }
           if (!user || !valid || !user.isActive || accountDisabled || !user.emailVerified) {
-            emitEvent(loginFailedEvent({ user, valid, email }), ctx);
+            // Contraseña correcta, cuenta activa pero sin verificar: único caso que se distingue (el cliente
+            // ofrece reenviar el correo). Con contraseña incorrecta no se revela nada: no hay enumeración.
+            const unverified = Boolean(user && valid && user.isActive && !accountDisabled && !user.emailVerified);
+            emit(loginFailedEvent({ user, valid, email, unverified }), ctx);
+            if (unverified) throw authError('Debes verificar tu correo antes de iniciar sesión.', 'EMAIL_NOT_VERIFIED');
             throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
           }
 

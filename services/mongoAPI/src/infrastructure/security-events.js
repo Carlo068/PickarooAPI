@@ -20,13 +20,13 @@ const loggedEmail = email => {
   return text.includes('@') ? text : '[invalid-email]';
 };
 
-// Intento de login rechazado. Mismo error para el cliente en los tres casos; el motivo real queda
+// Intento de login rechazado. Mismo error para el cliente salvo la cuenta sin verificar (EMAIL_NOT_VERIFIED); el motivo real queda
 // en la bitácora. `reason` es un texto fijo: nunca incluye lo que el usuario escribió.
-export function loginFailedEvent({ user, valid, email }) {
+export function loginFailedEvent({ user, valid, email, unverified = false }) {
   return {
     type: 'LOGIN_FAILED', category: CATEGORIES.SECURITY, success: false,
     actorId: user?._id ?? 'ANONYMOUS', actorRole: user?.role ?? null,
-    reason: !user ? 'Correo no registrado' : !valid ? 'Contraseña incorrecta' : 'Cuenta desactivada',
+    reason: !user ? 'Correo no registrado' : !valid ? 'Contraseña incorrecta' : unverified ? 'Correo sin verificar' : 'Cuenta desactivada',
     metadata: { email: loggedEmail(email) },
   };
 }

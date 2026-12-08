@@ -43,6 +43,7 @@ import {
   round2,
 } from './domain/entities.js';
 import { DomainError, notFoundError } from './domain/errors.js';
+import { assertValidNewPassword } from './domain/password-policy.js';
 import { generatePickupSlots, validatePickupConfig } from './domain/pickup-slots.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
 import { buildOrderNotificationPipeline, decodeOrderNotificationCursor, encodeOrderNotificationCursor } from './domain/order-notifications.js';
@@ -1372,8 +1373,7 @@ const resolvers = {
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();
-      if (input.password.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
-      if (input.password.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
+      assertValidNewPassword(input.password);
       if (await User.exists({ email })) return { accepted: true };
       const token = randomBytes(32).toString('base64url');
       let user;
@@ -1432,8 +1432,7 @@ const resolvers = {
     },
     changeCustomerPassword: async (_, { currentPassword, newPassword }, ctx) => {
       if (currentPassword.length > 1024) throw new DomainError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
-      if (newPassword.length < 10) throw new DomainError('La contraseña debe tener al menos 10 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 10 });
-      if (newPassword.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
+      assertValidNewPassword(newPassword);
       const userId = requireAuth(ctx).id;
       const user = await User.findById(userId).select('+passwordHash');
       if (!user || !verifyPassword(currentPassword, user.passwordHash)) throw new DomainError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
@@ -1538,8 +1537,7 @@ const resolvers = {
     createUser: async (_, { input }, ctx) => {
       const { password, role = DEFAULT_ROLE, ...rest } = input;
       requirePermission(ctx, PERMISSIONS.USERS_MANAGE);
-      if (password.length < 8) throw new DomainError('La contraseña debe tener al menos 8 caracteres.', 'PASSWORD_TOO_SHORT', { minLength: 8 });
-      if (password.length > 1024) throw new DomainError('La contraseña excede el máximo permitido.', 'PASSWORD_TOO_LONG', { maxLength: 1024 });
+      assertValidNewPassword(password);
       const user = await User.create({ ...rest, role, passwordHash: hashPassword(password) });
       // El nodo en Neo4j se crea ya; si el grafo no responde, se crea en su primer login.
       if (isNeo4jReady()) {
