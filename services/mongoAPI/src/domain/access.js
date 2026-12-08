@@ -22,6 +22,7 @@ export const PERMISSIONS = {
   STAFF_MANAGE: 'staff:manage',
   AUDIT_VIEW: 'audit:view',
   ALL_STORES: 'scope:all_stores',
+  STORE_APPLICATIONS_REVIEW: 'store_applications:review',
 };
 const P = PERMISSIONS;
 
@@ -36,6 +37,7 @@ export const PERMISSION_CATALOG = [
   { name: P.STAFF_MANAGE, description: 'Administrar el personal de las sucursales propias.' },
   { name: P.AUDIT_VIEW, description: 'Consultar la bitácora de auditoría.' },
   { name: P.ALL_STORES, description: 'Actuar sobre todas las sucursales (sin asignación por sucursal).' },
+  { name: P.STORE_APPLICATIONS_REVIEW, description: 'Revisar las solicitudes de alta de tienda: ver su detalle y sus documentos, pedir cambios, rechazarlas y aprobarlas.' },
 ];
 
 // Jerarquía: ADMIN → MANAGER → STAFF → CUSTOMER ; DELIVERY → CUSTOMER.
@@ -46,7 +48,7 @@ export const ROLE_CATALOG = [
   { name: 'DELIVERY', description: 'Repartidor de una sucursal.', inherits: ['CUSTOMER'], permissions: [P.ORDERS_DELIVER] },
   { name: 'MANAGER', description: 'Gerente: personal de sucursal más catálogo y reportes.', inherits: ['STAFF'], permissions: [P.CATALOG_MANAGE, P.REPORTS_VIEW] },
   { name: 'OWNER', description: 'Dueño: administra sus sucursales y su personal.', inherits: ['MANAGER'], permissions: [P.STAFF_MANAGE] },
-  { name: 'ADMIN', description: 'Administrador del sistema: todo, en todas las sucursales.', inherits: ['OWNER'], permissions: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES] },
+  { name: 'ADMIN', description: 'Administrador del sistema: todo, en todas las sucursales.', inherits: ['OWNER'], permissions: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES, P.STORE_APPLICATIONS_REVIEW] },
 ];
 
 // Menú de navegación para el cliente web. Un rol ve un elemento si lo tiene
@@ -73,6 +75,7 @@ export const MENU_CATALOG = [
     { id: 'sucursales', title: 'Sucursales', order: 3, path: '/admin/sucursales', roles: ['ADMIN'] },
     { id: 'usuarios', title: 'Usuarios y roles', order: 4, path: '/admin/usuarios', roles: ['ADMIN'] },
     { id: 'auditoria', title: 'Auditoría', order: 5, path: '/admin/auditoria', roles: ['ADMIN'] },
+    { id: 'solicitudes-tiendas', title: 'Solicitudes de tiendas', order: 6, path: '/admin/solicitudes', roles: ['ADMIN'] },
   ] },
 ];
 
@@ -96,6 +99,7 @@ export const ROUTE_CATALOG = [
   { path: '/admin/sucursales', roles: ['ADMIN'] },
   { path: '/admin/usuarios', roles: ['ADMIN'] },
   { path: '/admin/auditoria', roles: ['ADMIN'] },
+  { path: '/admin/solicitudes', roles: ['ADMIN'] },
 ];
 
 // ------------------------------------------------------------

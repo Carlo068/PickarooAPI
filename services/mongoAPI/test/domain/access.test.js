@@ -68,7 +68,7 @@ describe('catálogos', () => {
       DELIVERY: [P.ORDERS_DELIVER],
       MANAGER: [P.CATALOG_MANAGE, P.REPORTS_VIEW].sort(),
       OWNER: [P.STAFF_MANAGE],
-      ADMIN: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES].sort(),
+      ADMIN: [P.ORDERS_DELIVER, P.STORES_MANAGE, P.USERS_MANAGE, P.AUDIT_VIEW, P.ALL_STORES, P.STORE_APPLICATIONS_REVIEW].sort(),
     });
   });
 });
@@ -93,6 +93,10 @@ describe('permisos efectivos por rol (herencia)', () => {
     assert.deepEqual(effectivePermissions('OWNER'), ['catalog:manage', 'orders:prepare', 'reports:view', 'staff:manage', 'stock:manage']);
     assert.equal(effectivePermissions('OWNER').includes(P.ALL_STORES), false);
     assert.equal(effectivePermissions('OWNER').includes(P.USERS_MANAGE), false);
+  });
+  test('solo ADMIN revisa las solicitudes de alta de tienda (store_applications:review)', () => {
+    assert.equal(P.STORE_APPLICATIONS_REVIEW, 'store_applications:review');
+    for (const r of ROLES) assert.equal(effectivePermissions(r).includes(P.STORE_APPLICATIONS_REVIEW), r === 'ADMIN', r);
   });
   test('solo ADMIN tiene scope:all_stores', () => {
     for (const r of ROLES) assert.equal(effectivePermissions(r).includes(P.ALL_STORES), r === 'ADMIN');
@@ -128,7 +132,7 @@ describe('menú por rol', () => {
   test('ADMIN: todo', () => {
     assert.deepEqual(menuFor('ADMIN'), [
       tienda, ownerSucursal, reparto,
-      { id: 'administracion', children: ['productos', 'reportes', 'sucursales', 'usuarios', 'auditoria'] },
+      { id: 'administracion', children: ['productos', 'reportes', 'sucursales', 'usuarios', 'auditoria', 'solicitudes-tiendas'] },
     ]);
   });
   test('estructura: ids únicos, rutas únicas, roles válidos y orden ascendente', () => {
@@ -213,7 +217,7 @@ describe('rutas (CAN_ACCESS) por rol', () => {
       '/sucursal/sucursales': ['OWNER'], '/sucursal/personal': ['OWNER'],
       '/reparto/entregas': ['DELIVERY', 'ADMIN'],
       '/admin/catalogo': ['MANAGER'], '/admin/reportes': ['MANAGER'],
-      '/admin/sucursales': ['ADMIN'], '/admin/usuarios': ['ADMIN'], '/admin/auditoria': ['ADMIN'],
+      '/admin/sucursales': ['ADMIN'], '/admin/usuarios': ['ADMIN'], '/admin/auditoria': ['ADMIN'], '/admin/solicitudes': ['ADMIN'],
     });
   });
   test('matriz rol × ruta', () => {
@@ -238,6 +242,8 @@ describe('rutas (CAN_ACCESS) por rol', () => {
     assert.equal(canAccess('MANAGER', '/reparto/entregas'), false);
     for (const r of ROUTE_CATALOG) assert.equal(canAccess('ADMIN', r.path), true, r.path);
     assert.equal(canAccess('ADMIN', '/no-existe'), false); // ruta sin registrar
+    assert.equal(canAccess('ADMIN', '/admin/solicitudes'), true);
+    for (const role of ['CUSTOMER', 'STAFF', 'DELIVERY', 'MANAGER', 'OWNER']) assert.equal(canAccess(role, '/admin/solicitudes'), false, role);
   });
 });
 

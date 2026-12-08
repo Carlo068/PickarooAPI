@@ -105,6 +105,29 @@ export function storeApplicationDocumentAccessedEvent({ applicationId, actorId, 
   };
 }
 
+// Revisión de una solicitud de alta de tienda (PIC-146). Solo ids: ni motivos, ni correos, ni
+// RFC. El revisor llega como actor desde la sesión (ctx.currentUser).
+const reviewEvent = (type, reason) => ({ applicationId }) => ({
+  type, category: CATEGORIES.ADMIN,
+  targetType: 'StoreApplication', targetId: applicationId,
+  reason,
+  metadata: { applicationId: String(applicationId) },
+});
+export const storeApplicationReviewStartedEvent = reviewEvent('STORE_APPLICATION_REVIEW_STARTED', 'Revisión de solicitud de alta de tienda iniciada');
+export const storeApplicationChangesRequestedEvent = reviewEvent('STORE_APPLICATION_CHANGES_REQUESTED', 'Cambios pedidos a una solicitud de alta de tienda');
+export const storeApplicationRejectedEvent = reviewEvent('STORE_APPLICATION_REJECTED', 'Solicitud de alta de tienda rechazada');
+export const storeApplicationApprovedEvent = reviewEvent('STORE_APPLICATION_APPROVED', 'Solicitud de alta de tienda aprobada');
+
+// El alta de una solicitud aprobada terminó (sucursales, OWNER e invitaciones). Solo ids.
+export function storeProvisionedEvent({ applicationId, storeIds = [], ownerUserId = null }) {
+  return {
+    type: 'STORE_PROVISIONED', category: CATEGORIES.ADMIN,
+    targetType: 'StoreApplication', targetId: applicationId,
+    reason: 'Tienda dada de alta a partir de una solicitud aprobada',
+    metadata: { applicationId: String(applicationId), storeIds: storeIds.map(String), ownerUserId: ownerUserId == null ? null : String(ownerUserId) },
+  };
+}
+
 export function storeOwnerChangedEvent({ storeId, storeName, userId, previousOwnerIds = [] }) {
   return {
     type: 'STORE_OWNER_CHANGED', category: CATEGORIES.ADMIN,

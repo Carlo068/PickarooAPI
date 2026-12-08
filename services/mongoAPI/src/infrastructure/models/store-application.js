@@ -7,10 +7,13 @@
 // con sus últimos 4 dígitos; el token del borrador y el código, solo como hash.
 // Los documentos (PIC-145) están en Cloudinary con entrega "authenticated": aquí solo su
 // public_id aleatorio, formato, tamaño y fecha; nunca una URL.
+// Al aprobarla (PIC-146) la CLABE descifrada nunca sale de aquí: las sucursales creadas
+// apuntan a la solicitud (Store.applicationId) para sus datos fiscales y bancarios.
 
 import mongoose from 'mongoose';
 import { main, sub, choice } from './helpers.js';
 import { APPLICATION_STATUSES } from '../../domain/store-application.js';
+import { REVIEW_SECTIONS } from '../../domain/store-application-review.js';
 import { LEGAL_DOCUMENT_KINDS } from '../../domain/legal-documents.js';
 import { DOCUMENT_SLOTS } from '../../domain/store-application-config.js';
 
@@ -77,11 +80,32 @@ const employee = sub({
   driverLicenseNumber: String,
 });
 
+// Lo que el revisor pide cambiar (CHANGES_REQUESTED, PIC-146).
+const changeReason = sub({
+  section: choice(REVIEW_SECTIONS),
+  field: { type: String, default: null },
+  message: { type: String, required: true },
+});
+
 const statusChange = sub({
   status: choice(APPLICATION_STATUSES),
   at: { type: Date, required: true },
   actorId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   reason: { type: String, default: null },
+  reasons: { type: [changeReason], default: undefined },
+});
+
+// Avance del alta al aprobar (PIC-146, store-application-provisioning.js). Los ids de las
+// sucursales y del OWNER se fijan al reclamar la aprobación: un reintento crea lo mismo.
+const approval = sub({
+  actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  startedAt: { type: Date, required: true },
+  storeIds: { type: [Schema.Types.ObjectId], default: [] },
+  ownerUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  ownerExistingAccount: { type: Boolean, default: false },
+  mongoCompletedAt: { type: Date, default: null },
+  graphSyncedAt: { type: Date, default: null },
+  completedAt: { type: Date, default: null },
 });
 
 const legalAcceptance = sub({
@@ -165,6 +189,9 @@ const storeApplication = main({
   submittedAt: { type: Date, default: null },
   submittedFromIp: { type: String, default: null },
   submittedUserAgent: { type: String, default: null },
+  // Revisión (PIC-146): quién la tomó y el avance del alta al aprobarla.
+  reviewerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  approval: { type: approval, default: undefined },
 });
 
 storeApplication.index({ applicantEmail: 1 }, { unique: true, partialFilterExpression: { isOpen: true }, name: 'one_open_application_per_email' });

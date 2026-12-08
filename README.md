@@ -296,9 +296,9 @@ Un comercio que quiere vender en Pickaroo llena una solicitud **pública, sin cu
 2. `verifyStoreApplicationEmail(email, code)` canjea el código (un solo uso) por un **token opaco** de 256 bits que vale 30 días; se guarda solo su SHA-256. El código se consume solo después de abrir la solicitud: si eso falla, sigue vigente. Sin código para ese correo responde `VERIFICATION_CODE_INVALID` (sin `attemptsRemaining`); con un código incorrecto, el mismo código con `attemptsRemaining`; con uno vencido o sin intentos, `VERIFICATION_CODE_EXPIRED`. **10 códigos incorrectos en 24 h bloquean el correo 24 h** (`RATE_LIMITED` con `retryAfterSeconds`; el código vigente se anula y `startStoreApplication` no envía otro). Hay **una solicitud abierta por correo** (índice único parcial `one_open_application_per_email`): volver a verificar retoma la misma y el token anterior deja de servir. El correo verificado es el del representante legal (futuro OWNER).
 3. `saveStoreApplicationDraft(token, input)` guarda por partes y **solo valida lo que llega**, sobre lo ya guardado (así un código postal nuevo se compara con la entidad guardada). Reglas de mezcla: lo ausente se conserva; `null` (o un texto vacío) lo borra y nunca se guarda `null`; las secciones objeto (`company`, `legalRepresentative`, `bank`, `consents`) se mezclan campo por campo y sus hijos objeto (`fiscalAddress`, `incorporationDeed`, `idDocument`, `powerOfAttorney`) también, un nivel; las listas (`branches`, `employees`, `socialLinks`, `weeklySchedule`, `branchIndexes`) se reemplazan completas. Si cambian las sucursales, los empleados pierden los índices que ya no existen y la respuesta trae `warnings: [{ code: EMPLOYEE_BRANCHES_PRUNED, field }]`. Solo en `DRAFT` o `CHANGES_REQUESTED` (`APPLICATION_NOT_EDITABLE` en otro estado).
 4. `submitStoreApplication(token)` exige todo lo obligatorio, documentos incluidos (`APPLICATION_INCOMPLETE` con la lista `fields`, p. ej. `documents.ID_FRONT` o `documents.SANITARY_PERMIT[0]`), la constancia fiscal emitida hace 90 días o menos (`VALIDATION_ERROR`, regla `DOCUMENT_EXPIRED`), revalida el formato y las reglas entre secciones (empleados en sucursales existentes, titular de la cuenta = razón social sin distinguir acentos ni mayúsculas), pasa a `SUBMITTED`, guarda la IP y el user-agent del envío y emite `STORE_APPLICATION_SUBMITTED` (categoría ADMIN, solo el id de la solicitud).
-5. `storeApplicationStatus(token)` devuelve el estado, el historial con los motivos del revisor y los datos con la CLABE y el número de identificación enmascarados (últimos 4).
+5. `storeApplicationStatus(token)` devuelve el estado, el historial con los motivos del revisor (`reason` del rechazo; `reasons: [{ section, field, message }]` de los cambios pedidos) y los datos con la CLABE y el número de identificación enmascarados (últimos 4).
 
-Estados: `DRAFT → SUBMITTED → IN_REVIEW → CHANGES_REQUESTED → SUBMITTED … → APPROVED | REJECTED`. Cada cambio queda en `statusHistory` como `{ status, at, actorId, reason }` (`actorId` null cuando actúa el solicitante; no se expone por la API).
+Estados: `DRAFT → SUBMITTED → IN_REVIEW → CHANGES_REQUESTED → SUBMITTED … → APPROVED | REJECTED`. Cada cambio queda en `statusHistory` como `{ status, at, actorId, reason, reasons? }` (`actorId` null cuando actúa el solicitante; la API pública no lo expone, la del revisor sí, con su nombre). La revisión está en "Revisión y aprobación", más abajo.
 
 Validaciones (`domain/mx-identifiers.js`, catálogos en `domain/mx-catalogs.js`): RFC de 12 (moral) o 13 (física) con fecha real y homoclave según el algoritmo del SAT, sin los genéricos `XAXX010101000`/`XEXX010101000`; régimen fiscal del catálogo c_RegimenFiscal aplicable al tipo de persona; código postal de 5 dígitos de la entidad indicada; CURP con dígito verificador y la misma fecha que `birthDate` (mayor de edad); CLABE de 18 dígitos con dígito de control 3-7-1 y clave de banco del catálogo de Banxico (la respuesta trae `resolvedBank`); teléfonos de 10 dígitos; hasta 20 sucursales (al menos 1 al enviar) y 50 empleados con roles MANAGER, STAFF o DELIVERY (nunca ADMIN ni OWNER, sin contraseñas, correos únicos y distintos del representante; DELIVERY con vehículo y, en moto o auto, licencia). Los cinco consentimientos (`privacyNotice`, `merchantTerms`, `truthfulnessDeclaration`, `documentVerification`, `employeeDataAuthorization`) deben estar aceptados en la versión vigente de `domain/legal-documents.js` (por ahora `draft-2026-12`; los textos llegan en PIC-150).
 
@@ -331,7 +331,7 @@ Al guardar el borrador, los espacios que desaparecen (pasar a persona física, q
 
 **Sin Cloudinary** (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` o `CLOUDINARY_API_SECRET` ausentes) mongoAPI arranca con un aviso y las tres operaciones responden `SERVICE_UNAVAILABLE` con `service: STORE_APPLICATION_DOCUMENTS`; el resto del alta funciona, pero sin documentos no se puede enviar. Son las mismas credenciales de las imágenes del catálogo.
 
-**Revisión (PIC-146).** `createStoreApplicationDocumentAccess({ StoreApplication, storage, emitEvent })` (`infrastructure/store-application-document-access.js`) da `signedDocumentUrl(application, kind, branchIndex, { actor, ctx })`: una URL de la API de descarga de Cloudinary, firmada, que vence en 5 minutos. Antes de devolverla guarda el registro de acceso (quién, cuándo, qué documento) en `documentAccessLog` de la solicitud (los 500 más recientes) y emite `STORE_APPLICATION_DOCUMENT_ACCESSED` (categoría ADMIN, sin URL ni `public_id`); si el registro no se puede guardar, no hay URL. No es una operación GraphQL ni verifica permisos: quien la llame (PIC-146) debe **releer la solicitud** de la base justo antes (no usar una copia vieja: el documento pudo reemplazarse o purgarse) y **comprobar el permiso del revisor** sobre esa solicitud; `actor` es el revisor ya autenticado.
+**Revisión (PIC-146).** `createStoreApplicationDocumentAccess({ StoreApplication, storage, emitEvent })` (`infrastructure/store-application-document-access.js`) da `signedDocumentUrl(application, kind, branchIndex, { actor, ctx })`: una URL de la API de descarga de Cloudinary, firmada, que vence en 5 minutos. Antes de devolverla guarda el registro de acceso (quién, cuándo, qué documento) en `documentAccessLog` de la solicitud (los 500 más recientes) y emite `STORE_APPLICATION_DOCUMENT_ACCESSED` (categoría ADMIN, sin URL ni `public_id`); si el registro no se puede guardar, no hay URL. No verifica permisos: quien la llame debe **releer la solicitud** de la base justo antes (no usar una copia vieja: el documento pudo reemplazarse o purgarse) y **comprobar el permiso del revisor** sobre esa solicitud; `actor` es el revisor ya autenticado. Así lo hace `storeApplicationDocumentUrl` ("Revisión y aprobación", abajo).
 
 **Retención.** `npm run store-applications:purge-documents` borra de Cloudinary:
 
@@ -342,6 +342,39 @@ Al guardar el borrador, los espacios que desaparecen (pasar a persona física, q
 Con `-- --dry-run` solo cuenta (sin Cloudinary no puede contar los huérfanos). Imprime solo conteos y termina con código 1 si algún borrado falló. Usa `MONGODB_URI` y `CLOUDINARY_*` del entorno.
 
 Para agendarla en Render, crear aparte (no está en `render.yaml`) un **Cron Job** del mismo repositorio: *Build Command* `npm install`, *Command* `npm run store-applications:purge-documents`, *Schedule* p. ej. `0 9 * * *` (diario, 03:00 en Ciudad de México; Render usa UTC), con las variables `MONGODB_URI` (y `MONGODB_DATABASE` si aplica) y `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` del servicio web. Conviene una primera corrida con `-- --dry-run` para revisar los conteos. Los Cron Jobs de Render no son gratuitos.
+
+#### Revisión y aprobación (PIC-146)
+
+Un ADMIN revisa las solicitudes enviadas con el permiso `store_applications:review` (solo ADMIN; ruta web `/admin/solicitudes`, menú "Solicitudes de tiendas"). Sin sesión: `UNAUTHENTICATED`; sin el permiso: `FORBIDDEN` con `reason: PERMISSION_REQUIRED`. Reglas puras en `domain/store-application-review.js`; resolvers en `infrastructure/store-application-review-resolvers.js`.
+
+- `storeApplications(status?, search?, limit, offset)` → `{ items, total }`: la cola, la más antigua enviada primero. Sin `status`, todas menos `DRAFT`. `search` (hasta 100 caracteres) busca sin distinguir mayúsculas en el nombre comercial, la razón social, el RFC y el correo del solicitante; el texto se **escapa** antes de usarlo como expresión regular (`.*` busca esos dos caracteres, no "todo"). `limit` de 1 a 100.
+- `storeApplication(id)`: el detalle completo para decidir. La CLABE y el número de identificación salen enmascarados (últimos 4) con el banco de la CLABE (`resolvedBank`); nada cifrado ni el `public_id` de los documentos. El historial trae quién hizo cada cambio (`actorId`, `actorName`), los motivos y el revisor; `approval` el avance del alta; `warnings` avisos para decidir: `DOCUMENT_EXPIRED` (la constancia fiscal ya pasó de 90 días), `APPLICANT_HAS_ACCOUNT` y `EMPLOYEE_HAS_ACCOUNT` (el correo ya tiene cuenta), `RFC_ALREADY_APPROVED` (otra solicitud aprobada con el mismo RFC). Un id inexistente o mal formado: `APPLICATION_NOT_FOUND`.
+- `pendingStoreApplicationsCount`: las `SUBMITTED` y las `IN_REVIEW` (esperan una decisión).
+- `storeApplicationDocumentUrl(id, kind, branchIndex?)` → `{ url, expiresAt }`: **relee** la solicitud, comprueba el permiso y llama a `signedDocumentUrl` (arriba, "Revisión"): registro de acceso en la solicitud, evento `STORE_APPLICATION_DOCUMENT_ACCESSED` y URL firmada de 5 minutos. La URL no se guarda ni va a logs.
+
+Transiciones (escritura condicionada a la revisión leída; si otra escritura gana, se relee y se valida contra el estado nuevo). Fuera de la tabla: `APPLICATION_INVALID_TRANSITION` con `from` y `to`.
+
+| Mutación | Cambio | Además |
+|---|---|---|
+| `startStoreApplicationReview(id)` | `SUBMITTED → IN_REVIEW` | anota al revisor (`reviewerId`) |
+| `requestStoreApplicationChanges(id, reasons)` | `IN_REVIEW → CHANGES_REQUESTED` | `reasons: [{ section, field?, message }]`, de 1 a 30 (`VALIDATION_ERROR` si no); quedan en el historial (el solicitante los ve en `storeApplicationStatus`) y se le envían por correo con la liga a `/registrar-tienda/estado`. La solicitud sigue abierta: el solicitante corrige y vuelve a enviar. |
+| `rejectStoreApplication(id, reason)` | `IN_REVIEW → REJECTED` | motivo obligatorio; la solicitud se cierra (`isOpen: false`: el correo puede empezar otra) y se le avisa por correo |
+| `approveStoreApplication(id)` | `IN_REVIEW → APPROVED` | se cierra y se da de alta la tienda (abajo) |
+
+Los correos al solicitante (`infrastructure/store-application-review-email-templates.js`, solo en español por ahora) no se esperan para responder bien: si fallan queda un aviso en el log y el cambio sigue hecho. Eventos (categoría `ADMIN`, solo ids; el revisor es el actor): `STORE_APPLICATION_REVIEW_STARTED`, `STORE_APPLICATION_CHANGES_REQUESTED`, `STORE_APPLICATION_REJECTED`, `STORE_APPLICATION_APPROVED` y `STORE_PROVISIONED`.
+
+**Alta al aprobar** (`infrastructure/store-application-provisioning.js`):
+
+1. Una `Store` por sucursal de la solicitud, **inactiva** (`isActive: false`) hasta que el OWNER termine de configurarla: nombre `"<nombre comercial> - <sucursal>"`, dirección, teléfono, horario (texto y `pickupConfig.hours`, con la zona horaria de su entidad), costo de envío y envío gratis. Los datos fiscales (RFC, régimen, razón social) y bancarios **no se copian**: la sucursal apunta a la solicitud con `applicationId` (y `branchIndex`). La CLABE descifrada nunca sale de la solicitud (los pagos a tiendas son trabajo futuro).
+2. El **OWNER**: si el correo verificado del representante no tiene cuenta, una nueva con `emailVerified: true` (el correo se verificó con el código), **sin contraseña** (no puede iniciar sesión hasta elegirla con su invitación) y rol `OWNER`; en Neo4j `HAS_ROLE OWNER`, `OWNS` y `WORKS_AT` en cada sucursal. Si el correo ya tiene cuenta, no se duplica ni se le cambia el rol: su invitación le sumará el rol y las sucursales al aceptarla (PIC-149), y la respuesta lo dice en `notices` (`OWNER_EXISTING_ACCOUNT`).
+3. Una **invitación** (`store_invitations`) para el OWNER y una por empleado: `{ applicationId, kind, email, role, storeIds, tokenHash, expiresAt (7 días), status: PENDING }`, más el nombre, el teléfono y, en repartidores, vehículo y licencia. Un empleado cuyo correo ya tiene cuenta queda con `existingAccount: true` y `userId` (notice `EMPLOYEE_EXISTING_ACCOUNT`). La liga es `<CUSTOMER_WEB_URL>/invitacion/<token>`; el token es de 256 bits y solo se guarda su SHA-256. Aceptarla (elegir la contraseña, o sumar el rol y las sucursales) es PIC-149.
+4. Los correos: la aprobación al OWNER (con su liga) y la invitación a cada empleado.
+
+La respuesta (`StoreApprovalResult`) trae `storeIds`, `ownerUserId`, `provisioningComplete` y `notices` (`OWNER_EXISTING_ACCOUNT`, `EMPLOYEE_EXISTING_ACCOUNT`, `EMAIL_DELIVERY_FAILED`).
+
+**Idempotencia y todo o nada.** El reclamo (`IN_REVIEW → APPROVED`) guarda en la solicitud el registro `approval` con los ids de las sucursales y del OWNER **fijados de antemano**, así cualquier reintento crea exactamente lo mismo (además, `stores` tiene el índice único parcial `one_store_per_application_branch` y `store_invitations` `one_invitation_per_application_email`). Si el despliegue admite transacciones (réplica o mongos, como Atlas; se detecta con `hello`, `infrastructure/mongo-transaction.js`), el reclamo, las sucursales, el OWNER y las invitaciones se confirman en una sola transacción o no se aplica nada. Con un MongoDB suelto (el de `docker-compose`) no hay transacción: el reclamo va primero y cada paso crea solo lo que falta; si algo falla, la solicitud queda `APPROVED` con `approval.complete: false` y **volver a llamar `approveStoreApplication` retoma** desde ahí. Neo4j va siempre fuera de la transacción: si no responde, la mutación devuelve `SERVICE_UNAVAILABLE` (`service: RBAC`) y el reintento lo completa. Sobre una solicitud ya aprobada y completa, `approveStoreApplication` devuelve el mismo resultado sin crear nada (solo vuelve a intentar los correos que hayan fallado). `STORE_PROVISIONED` se emite una sola vez, al completar.
+
+**Correos que fallan.** Un envío fallido no deshace la aprobación: queda en la invitación (`emailStatus: FAILED`, `emailAttempts`, `emailError` con el código) y en `notices` (`EMAIL_DELIVERY_FAILED`). `npm run resend:store-invitations` (`src/resend-store-invitations.js`) reenvía las `FAILED` y las `PENDING` que llevan más de 10 minutos sin intento (el proceso cayó entre crear y enviar), hasta 10 intentos por invitación. Cada envío genera un **token nuevo** con una escritura condicionada al anterior (de dos envíos simultáneos de la misma invitación solo sale uno) y renueva los 7 días. Imprime solo conteos y termina con código 1 si algún envío falló; usa `MONGODB_URI`, `RESEND_API_KEY` y `MAIL_FROM_EMAIL`. En Render se agenda como Cron Job, igual que la retención (p. ej. cada hora).
 
 ### Autorización: roles en Neo4j (`domain/access.js`, `infrastructure/rbac-graph.js`)
 
@@ -362,7 +395,7 @@ El modelo completo (restricciones, rutas, menú y el script `init-rbac.cql`) est
 | `DELIVERY` | CUSTOMER | Repartidor | `orders:deliver` |
 | `MANAGER` | STAFF | Gerente de sucursal | `catalog:manage`, `reports:view` (en sus sucursales) |
 | `OWNER` | MANAGER | Propietario de sucursal | `staff:manage` (personal y sucursales propias) |
-| `ADMIN` | OWNER | Administrador del sistema | `orders:deliver`, `stores:manage`, `users:manage`, `audit:view`, `scope:all_stores` |
+| `ADMIN` | OWNER | Administrador del sistema | `orders:deliver`, `stores:manage`, `users:manage`, `audit:view`, `scope:all_stores`, `store_applications:review` |
 
 Los permisos efectivos son los del rol más los de todos los roles que hereda (`[:INHERITS*0..]`). Los `id` de `User` y `Store` en Neo4j son los `_id` de MongoDB.
 
@@ -404,6 +437,7 @@ Permisos por operación (errores `UNAUTHENTICATED` sin sesión y `FORBIDDEN` sin
 | `stores:manage` | `createStore`, `updateStore` |
 | `users:manage` | `users`, `roles`, `userAccess`, `assignRole`, `assignUserToStore`, `removeUserFromStore`, `createUser` con un rol distinto de `CUSTOMER` |
 | `audit:view` | `auditEvents`, `auditByActor`, `auditByTarget`, `auditSummary` (subgrafo auditoria) |
+| `store_applications:review` | `storeApplications`, `storeApplication`, `pendingStoreApplicationsCount`, `storeApplicationDocumentUrl`, `startStoreApplicationReview`, `requestStoreApplicationChanges`, `rejectStoreApplication`, `approveStoreApplication` |
 
 La interfaz **Neo4j Browser** (`http://localhost:7474`, usuario `neo4j`) permite ver el grafo, por ejemplo con `MATCH (u:User)-[r]->(n) RETURN u, r, n`.
 
@@ -457,7 +491,7 @@ Además `unique_permission_name` (`Permission.name`) y `unique_store_id` (`Store
 | `/sucursal/pedidos`, `/sucursal/inventario` | `STAFF` | `MANAGER`, `OWNER`, `ADMIN` |
 | `/sucursal/sucursales`, `/sucursal/personal` | `OWNER` | `ADMIN` |
 | `/admin/catalogo`, `/admin/reportes` | `MANAGER` | `OWNER`, `ADMIN` |
-| `/admin/sucursales`, `/admin/usuarios`, `/admin/auditoria` | `ADMIN` | — |
+| `/admin/sucursales`, `/admin/usuarios`, `/admin/auditoria`, `/admin/solicitudes` | `ADMIN` | — |
 | `/reparto/entregas` | `DELIVERY` y `ADMIN` | — (`ADMIN` no hereda de `DELIVERY`, por eso lleva su propia arista) |
 
 Son las rutas del menú. Una prueba unitaria comprueba que toda ruta del menú está registrada, que quien ve un elemento del menú puede entrar a su ruta y nadie más, y que ningún rol de una ruta hereda de otro rol de la misma ruta. Las demás rutas del dashboard no se registran a propósito: `/` (escaparate) y `/login` son públicas, y `/app` (el armazón del panel y su inicio) solo exige sesión; ahí lo que decide es tener o no un token, no el rol. Una ruta sin registrar da `false` en `canAccessRoute`. La comparación es exacta: el cliente consulta la ruta base de la pantalla (`/sucursal/pedidos`, no `/sucursal/pedidos/<id>` ni con `/` final).
@@ -621,6 +655,8 @@ Los campos de `extensions` están en camelCase y los marcados con `?` son opcion
 | `VERIFICATION_CODE_INVALID` | El código no es correcto (con `attemptsRemaining`) o no hay ningún código para ese correo (sin él). | `attemptsRemaining?` |
 | `VERIFICATION_CODE_EXPIRED` | El código de ese correo venció o agotó sus intentos; hay que pedir otro. | — |
 | `APPLICATION_INCOMPLETE` | Faltan datos obligatorios para enviar; `fields` lista sus rutas (`company.rfc`, `branches[0].phone`, `consents.privacyNotice`…). | `fields` |
+| `APPLICATION_NOT_FOUND` | Revisión: la solicitud `id` no existe (o el id no es válido). | `id` |
+| `APPLICATION_INVALID_TRANSITION` | Revisión: no se puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está `IN_REVIEW`). El envío del solicitante sigue usando `INVALID_STATUS_TRANSITION`. | `from`, `to` |
 
 **Generados por Apollo Server**
 
@@ -672,11 +708,12 @@ La aplicación exporta siete modelos. Cada dato vive en un solo lugar: lo que se
 | `categories` | Nombre (único, sin distinguir mayúsculas), icono y orden. **Globales**, compartidas por todas las sucursales. | Los productos la referencian mediante `categoryId`. |
 | `products` | Sucursal (`storeId`), nombre, descripción, precio, imagen, unidad, stock y estado. | `discounts[]`: hasta 20 promociones. |
 | `packages` | Sucursal (`storeId`), nombre, descripción, precio fijo, imagen y estado. **Sin stock propio.** | `items[]`: entre 2 y 40 productos de su sucursal con su cantidad. |
-| `stores` | Nombre, contacto, horario y política de reparto. | `address`: ubicación incrustada. |
+| `stores` | Nombre, contacto, horario y política de reparto; las creadas al aprobar una solicitud, `applicationId` y `branchIndex`. | `address`: ubicación incrustada. |
 | `orders` | Número, usuario, sucursal, modalidad, estado, envío, total, notas y, en las DELIVERY aceptadas, repartidor (`driverId`) y `assignedAt`. | `items[]`: hasta 200 partidas; `deliveryAddress`: copia de la ubicación; `statusHistory[]`: hasta 20 cambios de estado (`status`, `at`, `byUserId`, `byRole`, `inferred`), solo se agrega. |
 | `shopping_lists` | Usuario y nombre de la lista. | `items[]`: hasta 200 partidas de productos o paquetes. |
 | `store_applications` | Solicitud pública de alta de tienda: correo del solicitante, estado, hash y vencimiento del token del borrador, revisión, IP y user-agent del envío. Ver sección 2, "Alta de tiendas". | `company`, `legalRepresentative` (identificación cifrada), `branches[]` (hasta 20), `bank` (CLABE cifrada), `employees[]` (hasta 50), `acceptedLegalTexts[]`, `documents[]` y `statusHistory[]`. |
 | `store_application_verifications` | Código de verificación del correo de una solicitud: HMAC, vencimiento (índice TTL) e intentos. | — |
+| `store_invitations` | Invitaciones de una tienda aprobada (OWNER y empleados): correo, rol, sucursales, hash del token, vencimiento, estado y resultado del envío del correo. | Referencias a la solicitud, a las sucursales y, si existe, a la cuenta. |
 
 ### Incrustación
 
@@ -981,7 +1018,7 @@ mongoAPI **nunca** escribe en ScyllaDB: publica cada evento en la cola durable `
 | Categoría | Eventos |
 |---|---|
 | `SECURITY` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (con el motivo real), `LOGOUT`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `SESSION_REVOKED`, `ACCESS_DENIED` (operación y motivo), `RBAC_UNAVAILABLE`, `TOKEN_REFRESHED` (`familyId`, `jti` nuevo), `REFRESH_FAILED` (con el motivo real), `REFRESH_REUSED` (`familyId`), `SESSIONS_REVOKED` (`logoutAllDevices`) |
-| `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED` |
+| `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED`; alta de tiendas (solo ids): `STORE_APPLICATION_SUBMITTED`, `STORE_APPLICATION_DOCUMENT_ACCESSED`, `STORE_APPLICATION_REVIEW_STARTED`, `STORE_APPLICATION_CHANGES_REQUESTED`, `STORE_APPLICATION_REJECTED`, `STORE_APPLICATION_APPROVED`, `STORE_PROVISIONED` |
 | `CATALOG` | `CATEGORY_CREATED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED` (cambios `{ from, to }`, p. ej. precio), `PRODUCT_ACTIVE_CHANGED`, `STOCK_SET`, `DISCOUNT_ADDED`, `DISCOUNT_REMOVED`, `PACKAGE_CREATED`, `PACKAGE_UPDATED`, `PACKAGE_ACTIVE_CHANGED` |
 | `ORDER` | `ORDER_CREATED`, `ORDER_STATUS_CHANGED` (`from → to` y quién), `ORDER_REJECTED` (`PRICE_CHANGED`, `QUOTE_*`, `CART_*`, `MIXED_STORES`, `STORE_MISMATCH`, stock insuficiente), `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` (objetivo la orden; `metadata.driverId` es el repartidor que la aceptó o al que se le quitó) |
 

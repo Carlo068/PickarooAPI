@@ -180,6 +180,11 @@ export const ERROR_CODES = {
     fields: ['reason'],
   },
   DOCUMENT_NOT_UPLOADED: { description: 'La solicitud no tiene ese documento cargado (`kind`, `branchIndex`).', fields: ['kind', 'branchIndex'] },
+  APPLICATION_NOT_FOUND: { description: 'La solicitud de alta de tienda `id` no existe (o el id no es válido).', fields: ['id'] },
+  APPLICATION_INVALID_TRANSITION: {
+    description: 'La revisión no puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está IN_REVIEW, o empezar a revisar una que no está SUBMITTED).',
+    fields: ['from', 'to'],
+  },
 
   // ---------- Generados por Apollo Server ----------
   INTERNAL_SERVER_ERROR: { description: 'Error inesperado del servidor (no es una regla de negocio).', fields: [], source: 'apollo' },
