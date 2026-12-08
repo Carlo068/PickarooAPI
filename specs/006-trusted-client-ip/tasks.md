@@ -25,4 +25,4 @@
 
 - [x] T006 Add `TRUST_PROXY_HOPS=1` to the Render Blueprint and the variable with local guidance to `gateway/.env.example`.
 - [x] T007 Update `README.md` with the Render ingress assumption, local default, numeric configuration, subgraph propagation, and a safe rollback/topology-change note.
-- [ ] T008 Review the final diff against this spec, plan, constitution, and Jira PIC-157 acceptance criteria; prepare PR and merge without Codex author/co-author attribution.
+- [x] T008 Review the final diff against this spec, plan, constitution, and Jira PIC-157 acceptance criteria; prepare PR and merge without Codex author/co-author attribution. PR #44 merged as `243ea7d` by `JSalim07`.
