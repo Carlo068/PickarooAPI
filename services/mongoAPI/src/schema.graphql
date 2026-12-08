@@ -547,7 +547,7 @@ input AddressInput {
 input CreateUserInput {
   name: String!
   email: String!
-  "Mínimo 8 caracteres."
+  "Entre 10 y 1024 caracteres."
   password: String!
   avatarUrl: String
   "En el registro abierto siempre es CUSTOMER; otro rol requiere el permiso users:manage."
