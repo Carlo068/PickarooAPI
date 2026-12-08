@@ -30,14 +30,14 @@ export const ERROR_CODES = {
     fields: [],
   },
   SERVICE_UNAVAILABLE: {
-    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor o bitácora); conviene reintentar.',
+    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado); conviene reintentar.',
     fields: ['service?'],
   },
-  RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación; esperar antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
+  RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
 
   // ---------- Validación y datos ----------
   VALIDATION_ERROR: {
-    description: 'Falló la validación del modelo (Mongoose). `field` es el primer campo con error y `violations` los lista todos como [{ field, rule }].',
+    description: 'Falló la validación del modelo (Mongoose) o de los datos de una solicitud de alta de tienda. `field` es el primer campo con error y `violations` los lista todos como [{ field, rule, reason? }].',
     fields: ['field?', 'violations'],
   },
   NOT_FOUND: { description: 'La entidad referenciada no existe.', fields: ['entity', 'id'] },
@@ -154,6 +154,24 @@ export const ERROR_CODES = {
   STAFF_ACCOUNT_UNAVAILABLE: { description: 'No se puede asignar esta cuenta como personal (no existe, está inactiva o no confirmó el correo).', fields: [] },
   ROLE_GRAPH_NODE_NOT_FOUND: { description: 'El usuario o la sucursal no existen en el grafo de roles (Neo4j).', fields: ['userId', 'storeId?'] },
   USER_NOT_ASSIGNED_TO_STORE: { description: 'El usuario no está asignado a esa sucursal.', fields: ['userId', 'storeId'] },
+
+  // ---------- Solicitud de alta de tienda ----------
+  INVALID_RFC: {
+    description: 'El RFC no es válido. `reason`: FORMAT (formato o fecha), GENERIC (RFC genérico XAXX010101000 o XEXX010101000), CHECK_DIGIT (homoclave con dígito verificador incorrecto) o PERSON_TYPE (12 caracteres es persona moral y 13 física).',
+    fields: ['field', 'reason', 'violations'],
+  },
+  INVALID_CURP: { description: 'La CURP no es válida. `reason`: FORMAT (formato, fecha o entidad) o CHECK_DIGIT (dígito verificador incorrecto).', fields: ['field', 'reason', 'violations'] },
+  INVALID_CLABE: {
+    description: 'La CLABE no es válida. `reason`: FORMAT (no son 18 dígitos), CHECK_DIGIT (dígito verificador 3-7-1 incorrecto) o UNKNOWN_BANK (los 3 primeros dígitos no son de una institución del catálogo de Banxico).',
+    fields: ['field', 'reason', 'violations'],
+  },
+  INVALID_TAX_REGIME: { description: 'El régimen fiscal no es válido. `reason`: UNKNOWN (no está en el catálogo c_RegimenFiscal del SAT) o PERSON_TYPE (no aplica a ese tipo de persona).', fields: ['field', 'reason', 'violations'] },
+  INVALID_POSTAL_CODE: { description: 'El código postal no es válido. `reason`: FORMAT (no son 5 dígitos o no existe ese prefijo) o STATE_MISMATCH (es de otra entidad federativa).', fields: ['field', 'reason', 'violations'] },
+  APPLICATION_NOT_EDITABLE: { description: 'La solicitud ya no se puede editar ni enviar en su estado actual (`status`); solo DRAFT y CHANGES_REQUESTED se editan.', fields: ['status'] },
+  APPLICATION_TOKEN_INVALID: { description: 'El token de la solicitud no existe, venció o fue reemplazado por uno más nuevo; hay que verificar el correo otra vez.', fields: [] },
+  VERIFICATION_CODE_INVALID: { description: 'El código de verificación no es correcto, o no hay ningún código para ese correo; `attemptsRemaining` (solo si hay un código) dice cuántos intentos le quedan.', fields: ['attemptsRemaining?'] },
+  VERIFICATION_CODE_EXPIRED: { description: 'El código de verificación de ese correo venció o agotó sus intentos; hay que pedir otro.', fields: [] },
+  APPLICATION_INCOMPLETE: { description: 'Faltan datos obligatorios para enviar la solicitud; `fields` lista sus rutas (p. ej. company.rfc, branches[0].phone, consents.privacyNotice).', fields: ['fields'] },
 
   // ---------- Generados por Apollo Server ----------
   INTERNAL_SERVER_ERROR: { description: 'Error inesperado del servidor (no es una regla de negocio).', fields: [], source: 'apollo' },

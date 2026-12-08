@@ -186,6 +186,19 @@ describe('guardia del contrato de errores', () => {
     assert.doesNotMatch(events.text, /\.message\.(includes|match|startsWith)|message\s*===/);
   });
 
+  test('alta de tiendas: los mensajes de error y los avisos de consola son textos fijos (RFC, CURP y CLABE nunca van a logs)', () => {
+    const files = sources.filter(s => /\/store-application[^/]*\.js$|\/mx-identifiers\.js$/.test(s.rel));
+    assert.ok(files.length >= 4, `hay ${files.length}`);
+    for (const { rel, text } of files) {
+      for (const { index, args } of calls(text, 'new DomainError')) {
+        assert.ok(literal(args[0]) !== null, `${rel}:${lineOf(text, index)}: el mensaje debe ser un literal`);
+      }
+      for (const { index, args } of calls(text, 'console\\.(?:log|warn|error|info)')) {
+        assert.ok(args.every(arg => literal(arg) !== null), `${rel}:${lineOf(text, index)}: console solo con literales`);
+      }
+    }
+  });
+
   test('el escáner entiende plantillas anidadas y comas dentro de argumentos', () => {
     const src = 'new DomainError(`a ${f(1, `x${y}`)} b`, \'CART_EMPTY\', { n: [1, 2] })';
     const [call] = calls(src, 'new DomainError');

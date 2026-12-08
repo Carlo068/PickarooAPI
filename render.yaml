@@ -53,6 +53,11 @@ services:
         sync: false
       - key: CUSTOMER_WEB_URL
         sync: false
+      # Base64 de 32 bytes (openssl rand -base64 32). Cifra la CLABE y la identificación de las solicitudes de alta
+      # de tienda; sin ella el servicio arranca pero el alta de tiendas responde SERVICE_UNAVAILABLE. Nunca definir
+      # STORE_APPLICATION_ALLOW_DEV_KEY aquí. Cambiarla deja ilegibles los datos ya cifrados.
+      - key: STORE_APPLICATION_ENCRYPTION_KEY
+        sync: false
       # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
       # en el panel de Render, RABBITMQ_URL y SCYLLA_HOST/PORT/USERNAME/PASSWORD/KEYSPACE/TLS.
       # El centro de datos se detecta; SCYLLADB_* permanece como alias compatible (ver README).

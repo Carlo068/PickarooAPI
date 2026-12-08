@@ -13,7 +13,7 @@ import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.m
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 import { isInWindow, validateWindow, validateBannerTarget, sortByOrder, activeCatalogGroups, catalogGroupView } from './domain/promotion-content.js';
 
-import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, models } from './infrastructure/models/index.js';
+import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, StoreApplication, StoreApplicationVerification, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
 import {
   Product as ProductEntity,
@@ -65,6 +65,9 @@ import { sendTransactionalEmail } from './infrastructure/email-provider.js';
 import { buildCustomerVerificationEmail } from './infrastructure/email-template.js';
 import { buildPasswordResetEmail } from './infrastructure/password-reset-email-template.js';
 import { createPasswordRecoveryResolvers } from './infrastructure/password-recovery-resolvers.js';
+import { createStoreApplicationResolvers } from './infrastructure/store-application-resolvers.js';
+import { createStoreApplicationCipher, resolveStoreApplicationKey } from './infrastructure/store-application-crypto.js';
+import { buildStoreApplicationCodeEmail } from './infrastructure/store-application-email-template.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
 import {
@@ -75,6 +78,12 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const typeDefs = parse(fs.readFileSync(path.join(__dirname, 'schema.graphql'), 'utf8'));
+
+// Llave de cifrado de las solicitudes de alta de tienda (CLABE, identificación). Sin llave
+// válida mongoAPI arranca igual, pero el alta de tiendas responde SERVICE_UNAVAILABLE.
+const storeApplicationKey = resolveStoreApplicationKey();
+if (storeApplicationKey.error) console.error(`🚨 ${storeApplicationKey.error}`);
+if (storeApplicationKey.warning) console.warn(`⚠️  ${storeApplicationKey.warning}`);
 
 // ------------------------------------------------------------
 // Infraestructura: MongoDB
@@ -299,10 +308,12 @@ const managedPackage = (ctx, id) => managedItem(ctx, PERMISSIONS.CATALOG_MANAGE,
 const activeStoreIds = () => Store.find({ isActive: true }).distinct('_id');
 const storeVisible = (ctx, store) => store.isActive || seesStoreItems(ctx.currentUser, store._id);
 
-async function enforceAuthRateLimit(action, ctx, limit = 5) {
+// Límite por hora de `action`. Cuenta por IP o, con `subject` (p. ej. un correo), por ese valor;
+// la llave de Redis lleva solo su hash.
+async function enforceAuthRateLimit(action, ctx, limit = 5, subject = ctx.ip || 'unknown') {
   if (!redisClient.isReady) throw new DomainError('El servicio de registro no está disponible temporalmente.', 'SERVICE_UNAVAILABLE', { service: 'RATE_LIMIT' });
-  const ipHash = createHash('sha256').update(String(ctx.ip || 'unknown')).digest('hex').slice(0, 24);
-  const key = `auth-rate:${action}:${ipHash}`;
+  const subjectHash = createHash('sha256').update(String(subject)).digest('hex').slice(0, 24);
+  const key = `auth-rate:${action}:${subjectHash}`;
   try {
     const count = await redisClient.incr(key);
     if (count === 1) await redisClient.expire(key, 3600);
@@ -774,6 +785,14 @@ const passwordRecoveryResolvers = createPasswordRecoveryResolvers({
   emitEvent,
   securityCategory: CATEGORIES.SECURITY,
 });
+// Solicitud pública de alta de tienda (sin sesión; el token del borrador es la credencial).
+const storeApplicationResolvers = createStoreApplicationResolvers({
+  StoreApplication, StoreApplicationVerification,
+  cipher: storeApplicationKey.key ? createStoreApplicationCipher(storeApplicationKey.key) : null, // null: desactivada
+  enforceRateLimit: enforceAuthRateLimit,
+  sendEmail: sendTransactionalEmail, buildEmail: buildStoreApplicationCodeEmail,
+  emitEvent,
+});
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone
 // stock al cancelar). El cambio y su entrada en statusHistory son UNA escritura
@@ -1087,6 +1106,7 @@ const resolvers = {
 
   Query: {
     ...authResolvers.Query,
+    ...storeApplicationResolvers.Query,
 
     categories: () => Category.find().sort({ sortOrder: 1, name: 1 }).exec(),
     category: (_, { id }) => Category.findById(id).exec(),
@@ -1370,6 +1390,7 @@ const resolvers = {
   Mutation: {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
     ...passwordRecoveryResolvers,
+    ...storeApplicationResolvers.Mutation,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();
