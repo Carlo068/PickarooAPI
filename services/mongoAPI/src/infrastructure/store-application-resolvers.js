@@ -7,6 +7,20 @@
 //   submitStoreApplication(token)             validación completa → SUBMITTED + evento de auditoría
 //   storeApplicationStatus(token)             estado, historial y datos enmascarados
 //
+// Documentos (PIC-145), privados en Cloudinary (store-application-storage.js):
+//   requestStoreApplicationUpload(token, kind, branchIndex?, contentType, size, issuedOn?)
+//                                             permiso de carga firmado (10 min) con public_id aleatorio
+//   confirmStoreApplicationUpload(token, uploadId)
+//                                             comprueba el archivo con la Admin API → espacio UPLOADED
+//                                             (reemplazar borra el archivo anterior)
+//   removeStoreApplicationDocument(token, kind, branchIndex?)
+//                                             vuelve el espacio a MISSING y borra el archivo
+// Sin Cloudinary (`storage` null) esas tres responden SERVICE_UNAVAILABLE
+// (STORE_APPLICATION_DOCUMENTS); el resto del alta sigue funcionando, pero sin documentos
+// no se puede enviar. Todo archivo que la solicitud suelta se anota en `discardedAssets` en
+// la misma escritura (tombstoneFor), se borra enseguida si se puede y su entrada se quita con
+// $pull; lo pendiente lo termina la retención (store-application-document-retention.js).
+//
 // Sin cuenta ni sesión: el token del borrador es la credencial. Se guarda solo su
 // SHA-256; el código, como HMAC (store-application-crypto.js), con 15 min y 5 intentos.
 // Mientras haya un código vigente, pedir otro antes de 60 s no hace nada; 10 códigos
@@ -25,7 +39,13 @@ import {
   lastFour, mergeSection, normalizeApplicantEmail, normalizeApplicationInput, pruneEmployeeBranches, statusHistoryEntry,
   tokenInvalidError, verificationCodeExpiresAt, withoutNulls,
 } from '../domain/store-application.js';
+import {
+  OTHER_RESOURCE_TYPE, assertDocumentTarget, assertDocumentFile, documentsDroppedWarnings, droppedDocumentSlots, isPdfHeader,
+  isTombstoneDue, isUploadLive, issueDateFor, missingSlot, newPendingUpload, prunePendingUploads, slotKey, tombstoneFor,
+  uploadMismatch, uploadedSlot,
+} from '../domain/store-application-documents.js';
 import { ENCRYPTED_FIELDS } from './store-application-crypto.js';
+import { documentsUnavailableError } from './store-application-storage.js';
 import { storeApplicationSubmittedEvent } from './security-events.js';
 
 const MAX_WRITE_ATTEMPTS = 3;
@@ -44,6 +64,9 @@ const lockedError = (lockedUntil, now) => new DomainError('Demasiados códigos i
   retryAfterSeconds: Math.max(Math.ceil((new Date(lockedUntil).getTime() - now.getTime()) / 1000), 1),
 });
 
+const uploadNotFoundError = () => new DomainError('La carga no existe o ya venció; pide otra.', 'UPLOAD_NOT_FOUND');
+const uploadFailedError = reason => new DomainError('El archivo subido no coincide con la carga pedida.', 'UPLOAD_VERIFICATION_FAILED', { reason });
+
 const isEmpty = value => value == null || (typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length);
 
 /** Builds the public store-application operations with explicit infrastructure dependencies. */
@@ -55,9 +78,11 @@ export function createStoreApplicationResolvers({
   sendEmail,
   buildEmail,
   emitEvent,
+  storage = null,
   clock = () => new Date(),
 }) {
   const requireEnabled = () => { if (!cipher) throw unavailableError(); };
+  const requireDocuments = () => { requireEnabled(); if (!storage) throw documentsUnavailableError(); };
   const purgeAt = now => new Date(now.getTime() + CONFIG.failedVerificationWindowMs);
 
   async function retryOnDuplicate(work) {
@@ -81,6 +106,48 @@ export function createStoreApplicationResolvers({
   }
 
   const reloadView = async (id, options) => applicationView(await StoreApplication.findById(id, null, { lean: true }), options);
+
+  // Después de anotarlos en `discardedAssets`: los borra (image y raw) y quita con $pull las
+  // entradas ya vencidas que se borraron. Nunca falla la operación que lo llamó.
+  async function purgeDiscarded(applicationId, tombstones, now) {
+    if (!storage || !tombstones.length) return;
+    const done = [];
+    for (const entry of tombstones) {
+      try {
+        await storage.deleteEverywhere(entry.publicId);
+        if (isTombstoneDue(entry, now)) done.push(entry.publicId);
+      } catch {
+        console.warn('No se pudo borrar un documento descartado de una solicitud de alta de tienda; queda para la retención.');
+      }
+    }
+    if (!done.length) return;
+    await StoreApplication.updateOne({ _id: applicationId }, { $pull: { discardedAssets: { publicId: { $in: done } } } })
+      .catch(() => console.warn('No se pudo actualizar los documentos descartados de una solicitud de alta de tienda.'));
+  }
+
+  const discard = tombstones => ({ discardedAssets: { $each: tombstones } });
+  const rateLimitToken = (action, ctx, limit, token) => enforceRateLimit(action, ctx, limit, hashDraftToken(token));
+
+  // El archivo subido contra la carga pedida. La firma de carga no fija el tipo de recurso: si
+  // aparece con el otro tipo es TYPE_MISMATCH. Un PDF se comprueba por su contenido (%PDF-);
+  // en las imágenes basta el formato que detecta Cloudinary.
+  async function verifyUpload(upload, now) {
+    const [asset, other] = await Promise.all([
+      storage.fetchAsset(upload),
+      storage.fetchAsset({ publicId: upload.publicId, resourceType: OTHER_RESOURCE_TYPE[upload.resourceType] }),
+    ]);
+    if (other) return { asset, reason: 'TYPE_MISMATCH' };
+    const reason = uploadMismatch(asset, upload);
+    if (reason) return { asset, reason };
+    if (upload.resourceType === 'raw' && !isPdfHeader(await storage.readHead(upload, 5, now))) return { asset, reason: 'CONTENT_MISMATCH' };
+    return { asset, reason: null };
+  }
+
+  const currentSlots = app => documentSlots(app.company?.personType ?? null, (app.branches ?? []).length, app.documents ?? []);
+  const writeGuarded = (app, update) => StoreApplication.updateOne(
+    { _id: app._id, revision: app.revision, status: { $in: EDITABLE_STATUSES } },
+    { ...update, $inc: { revision: 1 } },
+  );
 
   // Lo validado se convierte a lo que se guarda: CLABE y número de identificación cifrados,
   // atados a la solicitud y al campo (AAD).
@@ -280,14 +347,118 @@ export function createStoreApplicationResolvers({
           const personType = ('company' in merged ? merged.company : app.company)?.personType ?? null;
           const branchCount = ('branches' in merged ? merged.branches : app.branches ?? []).length;
           $set.documents = documentSlots(personType, branchCount, app.documents);
+          // Los documentos cargados de espacios que desaparecen se descartan (con aviso).
+          const dropped = droppedDocumentSlots(app.documents, $set.documents);
+          const tombstones = dropped.map(slot => tombstoneFor(slot, now));
 
           const update = { $set, $inc: { revision: 1 } };
           if (Object.keys($unset).length) update.$unset = $unset;
+          if (tombstones.length) update.$push = discard(tombstones);
           const result = await StoreApplication.updateOne(
             { _id: app._id, revision: app.revision, status: { $in: EDITABLE_STATUSES } },
             update,
           );
-          if (result.matchedCount) return reloadView(app._id, { warnings });
+          if (result.matchedCount) {
+            await purgeDiscarded(app._id, tombstones, now);
+            return reloadView(app._id, { warnings: [...warnings, ...documentsDroppedWarnings(dropped)] });
+          }
+        }
+        throw busyError();
+      },
+
+      requestStoreApplicationUpload: async (_, { token, kind, branchIndex = null, contentType, size, issuedOn = null }, ctx) => {
+        requireDocuments();
+        await enforceRateLimit('store-application-upload', ctx, LIMITS.uploadIp);
+        await rateLimitToken('store-application-upload-token', ctx, LIMITS.uploadToken, token);
+        for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+          const now = clock();
+          const app = await loadByToken(token, now);
+          assertApplicationEditable(app.status);
+          assertDocumentTarget(app, kind, branchIndex);
+          const type = assertDocumentFile({ contentType, size });
+          const upload = newPendingUpload({ kind, branchIndex, contentType: type, size, issuedOn: issueDateFor(kind, issuedOn, now), now });
+          // Las cargas vencidas salen; su archivo (si llegó) se borra al cerrarse la ventana de la firma.
+          const { kept, discarded } = prunePendingUploads(app.pendingUploads ?? [], now);
+          const update = { $set: { pendingUploads: [...kept, upload] } };
+          if (discarded.length) update.$push = discard(discarded.map(u => tombstoneFor(u, now)));
+          const result = await writeGuarded(app, update);
+          if (!result.matchedCount) continue;
+          const { url, fields } = storage.signUpload(upload, now);
+          return {
+            uploadId: upload.uploadId,
+            uploadUrl: url,
+            fields: Object.entries(fields).map(([name, value]) => ({ name, value: String(value) })),
+            expiresAt: upload.expiresAt,
+            maxBytes: CONFIG.documents.maxBytes,
+          };
+        }
+        throw busyError();
+      },
+
+      confirmStoreApplicationUpload: async (_, { token, uploadId }, ctx) => {
+        requireDocuments();
+        await enforceRateLimit('store-application-confirm', ctx, LIMITS.confirmIp);
+        await rateLimitToken('store-application-confirm-token', ctx, LIMITS.confirmToken, token);
+        let checked; // Cloudinary se consulta una sola vez aunque haya reintentos: { asset, reason }
+        for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+          const now = clock();
+          const app = await loadByToken(token, now);
+          assertApplicationEditable(app.status);
+          const pending = app.pendingUploads ?? [];
+          const upload = typeof uploadId === 'string' ? pending.find(u => u.uploadId === uploadId) : null;
+          if (!upload || !isUploadLive(upload, now)) throw uploadNotFoundError();
+          const remaining = pending.filter(u => u !== upload);
+
+          // El espacio pudo desaparecer desde que se pidió (otro tipo de persona, menos sucursales).
+          let targetError = null;
+          try { assertDocumentTarget(app, upload.kind, upload.branchIndex); } catch (error) { targetError = error; }
+          if (!checked && !targetError) checked = await verifyUpload(upload, now);
+          // Aún no llega: la carga sigue pendiente y se puede reintentar hasta que venza.
+          if (!targetError && checked.reason === 'NOT_UPLOADED') throw uploadFailedError('NOT_UPLOADED');
+          if (targetError || checked.reason) {
+            const tombstones = [tombstoneFor(upload, now)];
+            const result = await writeGuarded(app, { $set: { pendingUploads: remaining }, $push: discard(tombstones) });
+            if (!result.matchedCount) continue;
+            await purgeDiscarded(app._id, tombstones, now);
+            throw targetError ?? uploadFailedError(checked.reason);
+          }
+
+          const slots = currentSlots(app);
+          const index = slots.findIndex(slot => slotKey(slot.kind, slot.branchIndex) === slotKey(upload.kind, upload.branchIndex));
+          const previous = slots[index];
+          slots[index] = uploadedSlot(upload, checked.asset, now);
+          const tombstones = previous.publicId && previous.publicId !== upload.publicId ? [tombstoneFor(previous, now)] : [];
+          const update = { $set: { documents: slots, pendingUploads: remaining } };
+          if (tombstones.length) update.$push = discard(tombstones); // reemplazo: el anterior se borra
+          const result = await writeGuarded(app, update);
+          if (!result.matchedCount) continue;
+          await purgeDiscarded(app._id, tombstones, now);
+          return reloadView(app._id);
+        }
+        throw busyError();
+      },
+
+      removeStoreApplicationDocument: async (_, { token, kind, branchIndex = null }, ctx) => {
+        requireDocuments();
+        await enforceRateLimit('store-application-remove', ctx, LIMITS.removeIp);
+        await rateLimitToken('store-application-remove-token', ctx, LIMITS.removeToken, token);
+        for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+          const now = clock();
+          const app = await loadByToken(token, now);
+          assertApplicationEditable(app.status);
+          assertDocumentTarget(app, kind, branchIndex);
+          const slots = currentSlots(app);
+          const index = slots.findIndex(slot => slotKey(slot.kind, slot.branchIndex) === slotKey(kind, branchIndex));
+          const previous = slots[index];
+          if (previous.status !== 'UPLOADED') return applicationView(app); // ya faltaba: nada que hacer
+          slots[index] = missingSlot(previous);
+          const tombstones = previous.publicId ? [tombstoneFor(previous, now)] : [];
+          const update = { $set: { documents: slots } };
+          if (tombstones.length) update.$push = discard(tombstones);
+          const result = await writeGuarded(app, update);
+          if (!result.matchedCount) continue;
+          await purgeDiscarded(app._id, tombstones, now);
+          return reloadView(app._id);
         }
         throw busyError();
       },

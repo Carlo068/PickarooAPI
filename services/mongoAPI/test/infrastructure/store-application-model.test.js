@@ -35,3 +35,15 @@ test('los dos modelos sincronizan sus índices al arrancar', () => {
   assert.ok(models.includes(StoreApplication));
   assert.ok(models.includes(StoreApplicationVerification));
 });
+
+test('los documentos guardan public_id, formato, tamaño y fecha, nunca una URL; índice para la retención', () => {
+  const paths = Object.keys(StoreApplication.schema.path('documents').schema.paths);
+  for (const field of ['publicId', 'resourceType', 'format', 'bytes', 'uploadedAt', 'issuedOn', 'contentType']) assert.ok(paths.includes(field), field);
+  const all = [
+    ...paths,
+    ...Object.keys(StoreApplication.schema.path('pendingUploads').schema.paths),
+    ...Object.keys(StoreApplication.schema.path('documentAccessLog').schema.paths),
+  ];
+  assert.ok(!all.some(p => /url/i.test(p)));
+  assert.ok(StoreApplication.schema.indexes().some(([fields]) => fields.status === 1 && fields.updatedAt === 1));
+});

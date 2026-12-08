@@ -6,6 +6,7 @@
     "dev": "node --import ../../scripts/preload-root-env.js --watch src/index.js",
     "start": "node --import ../../scripts/preload-root-env.js src/index.js",
     "migrate": "node --import ../../scripts/preload-root-env.js src/migrate.js",
+    "purge-documents": "node --import ../../scripts/preload-root-env.js src/purge-store-application-documents.js",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

@@ -93,6 +93,18 @@ export function storeApplicationSubmittedEvent({ applicationId }) {
   };
 }
 
+// Un revisor pidió la URL firmada de un documento de una solicitud (PIC-146). Quién, qué
+// documento y de qué solicitud; nunca la URL ni el public_id.
+export function storeApplicationDocumentAccessedEvent({ applicationId, actorId, actorRole = null, kind, branchIndex = null }) {
+  return {
+    type: 'STORE_APPLICATION_DOCUMENT_ACCESSED', category: CATEGORIES.ADMIN,
+    actorId, actorRole,
+    targetType: 'StoreApplication', targetId: applicationId,
+    reason: 'Documento de solicitud de alta de tienda consultado',
+    metadata: { applicationId: String(applicationId), kind, branchIndex: branchIndex ?? null },
+  };
+}
+
 export function storeOwnerChangedEvent({ storeId, storeName, userId, previousOwnerIds = [] }) {
   return {
     type: 'STORE_OWNER_CHANGED', category: CATEGORIES.ADMIN,

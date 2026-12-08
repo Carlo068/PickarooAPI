@@ -5,6 +5,8 @@
 // aquí; la completitud se revisa al enviar (domain/store-application.js).
 // La CLABE y el número de identificación se guardan cifrados (AES-256-GCM) junto
 // con sus últimos 4 dígitos; el token del borrador y el código, solo como hash.
+// Los documentos (PIC-145) están en Cloudinary con entrega "authenticated": aquí solo su
+// public_id aleatorio, formato, tamaño y fecha; nunca una URL.
 
 import mongoose from 'mongoose';
 import { main, sub, choice } from './helpers.js';
@@ -88,10 +90,53 @@ const legalAcceptance = sub({
   acceptedAt: { type: Date, required: true },
 });
 
+const DOCUMENT_KINDS = DOCUMENT_SLOTS.map(slot => slot.kind);
+const RESOURCE_TYPES = ['image', 'raw'];
+
 const documentSlot = sub({
-  kind: choice(DOCUMENT_SLOTS.map(slot => slot.kind)),
+  kind: choice(DOCUMENT_KINDS),
   branchIndex: { type: Number, default: null },
   status: choice(['MISSING', 'UPLOADED'], 'MISSING'),
+  contentType: String,
+  publicId: String,
+  resourceType: { type: String, enum: RESOURCE_TYPES },
+  format: String,
+  bytes: Number,
+  uploadedAt: Date,
+  issuedOn: String, // YYYY-MM-DD declarada por el solicitante (constancia fiscal)
+  ticketIssuedAt: Date, // cuándo se firmó su permiso de carga (ventana de la firma de Cloudinary)
+});
+
+// Carga pedida y aún sin confirmar (vence a los 10 minutos).
+const pendingUpload = sub({
+  uploadId: { type: String, required: true },
+  kind: choice(DOCUMENT_KINDS),
+  branchIndex: { type: Number, default: null },
+  contentType: String,
+  size: Number,
+  issuedOn: String,
+  publicId: { type: String, required: true },
+  resourceType: { type: String, enum: RESOURCE_TYPES },
+  format: String,
+  ticketIssuedAt: Date,
+  expiresAt: { type: Date, required: true },
+});
+
+// Archivo que la solicitud dejó de usar (reemplazado, quitado, carga vencida o rechazada, retención).
+// Se anota en la misma escritura que lo suelta y se quita al borrarlo; mientras siga aquí, la
+// retención lo reintenta a partir de `notBefore` (cierre de la ventana de la firma de carga).
+const discardedAsset = sub({
+  publicId: { type: String, required: true },
+  resourceType: { type: String, enum: RESOURCE_TYPES },
+  notBefore: Date,
+});
+
+// Quién vio qué documento y cuándo (revisión, PIC-146).
+const documentAccess = sub({
+  actorId: { type: String, required: true },
+  kind: choice(DOCUMENT_KINDS),
+  branchIndex: { type: Number, default: null },
+  at: { type: Date, required: true },
 });
 
 const storeApplication = main({
@@ -107,6 +152,11 @@ const storeApplication = main({
   employees: { type: [employee], default: [] },
   acceptedLegalTexts: { type: [legalAcceptance], default: [] },
   documents: { type: [documentSlot], default: [] },
+  pendingUploads: { type: [pendingUpload], default: [] },
+  discardedAssets: { type: [discardedAsset], default: [] },
+  documentAccessLog: { type: [documentAccess], default: [] },
+  // Cuándo la retención borró sus archivos (store-application-document-retention.js).
+  documentsPurgedAt: { type: Date, default: null },
   // Token opaco del borrador: solo su SHA-256 y su vencimiento.
   draftTokenHash: { type: String, select: false },
   draftTokenExpiresAt: { type: Date },
@@ -121,6 +171,7 @@ storeApplication.index({ applicantEmail: 1 }, { unique: true, partialFilterExpre
 storeApplication.index({ draftTokenHash: 1 }, { unique: true, sparse: true });
 storeApplication.index({ status: 1, submittedAt: 1 }); // cola de revisión (PIC-146)
 storeApplication.index({ applicantEmail: 1, createdAt: -1 });
+storeApplication.index({ status: 1, updatedAt: 1 }); // retención de documentos
 
 export const StoreApplication = mongoose.model('StoreApplication', storeApplication, 'store_applications');
 

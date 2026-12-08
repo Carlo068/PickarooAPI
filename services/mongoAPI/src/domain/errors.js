@@ -30,14 +30,14 @@ export const ERROR_CODES = {
     fields: [],
   },
   SERVICE_UNAVAILABLE: {
-    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado); conviene reintentar.',
+    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde); conviene reintentar.',
     fields: ['service?'],
   },
   RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
 
   // ---------- Validación y datos ----------
   VALIDATION_ERROR: {
-    description: 'Falló la validación del modelo (Mongoose) o de los datos de una solicitud de alta de tienda. `field` es el primer campo con error y `violations` los lista todos como [{ field, rule, reason? }].',
+    description: 'Falló la validación del modelo (Mongoose) o de los datos de una solicitud de alta de tienda (también de sus documentos: DOCUMENT_NOT_APPLICABLE, INVALID_BRANCH_INDEX, INVALID_SIZE, REQUIRED, INVALID_DATE, DOCUMENT_EXPIRED). `field` es el primer campo con error y `violations` los lista todos como [{ field, rule, reason? }].',
     fields: ['field?', 'violations'],
   },
   NOT_FOUND: { description: 'La entidad referenciada no existe.', fields: ['entity', 'id'] },
@@ -171,7 +171,15 @@ export const ERROR_CODES = {
   APPLICATION_TOKEN_INVALID: { description: 'El token de la solicitud no existe, venció o fue reemplazado por uno más nuevo; hay que verificar el correo otra vez.', fields: [] },
   VERIFICATION_CODE_INVALID: { description: 'El código de verificación no es correcto, o no hay ningún código para ese correo; `attemptsRemaining` (solo si hay un código) dice cuántos intentos le quedan.', fields: ['attemptsRemaining?'] },
   VERIFICATION_CODE_EXPIRED: { description: 'El código de verificación de ese correo venció o agotó sus intentos; hay que pedir otro.', fields: [] },
-  APPLICATION_INCOMPLETE: { description: 'Faltan datos obligatorios para enviar la solicitud; `fields` lista sus rutas (p. ej. company.rfc, branches[0].phone, consents.privacyNotice).', fields: ['fields'] },
+  APPLICATION_INCOMPLETE: { description: 'Faltan datos obligatorios para enviar la solicitud; `fields` lista sus rutas (p. ej. company.rfc, branches[0].phone, consents.privacyNotice) y los documentos que faltan (documents.ID_FRONT, documents.SANITARY_PERMIT[0]).', fields: ['fields'] },
+  INVALID_DOCUMENT_TYPE: { description: 'El tipo de archivo del documento no se acepta; `allowed` lista los aceptados (application/pdf, image/jpeg, image/png).', fields: ['field', 'allowed', 'violations'] },
+  DOCUMENT_TOO_LARGE: { description: 'El documento excede el máximo de `maxBytes` bytes (10 MB).', fields: ['field', 'maxBytes', 'violations'] },
+  UPLOAD_NOT_FOUND: { description: 'La carga indicada no existe, ya se confirmó o venció (10 minutos); hay que pedir otra con requestStoreApplicationUpload.', fields: [] },
+  UPLOAD_VERIFICATION_FAILED: {
+    description: 'El archivo en el almacenamiento no coincide con la carga pedida. `reason`: NOT_UPLOADED (aún no llega: la carga sigue vigente y se puede confirmar otra vez hasta que venza); y, descartando el archivo y la carga (hay que pedir otra): TYPE_MISMATCH (otro tipo de recurso o de entrega), FORMAT_MISMATCH (otro formato), SIZE_MISMATCH (otro tamaño, o más de 10 MB) o CONTENT_MISMATCH (un PDF que no empieza con %PDF-).',
+    fields: ['reason'],
+  },
+  DOCUMENT_NOT_UPLOADED: { description: 'La solicitud no tiene ese documento cargado (`kind`, `branchIndex`).', fields: ['kind', 'branchIndex'] },
 
   // ---------- Generados por Apollo Server ----------
   INTERNAL_SERVER_ERROR: { description: 'Error inesperado del servidor (no es una regla de negocio).', fields: [], source: 'apollo' },

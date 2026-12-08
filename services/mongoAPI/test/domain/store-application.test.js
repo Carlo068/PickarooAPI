@@ -14,8 +14,10 @@ import {
 import { STORE_APPLICATION_CONFIG } from '../../src/domain/store-application-config.js';
 import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_KINDS } from '../../src/domain/legal-documents.js';
 import {
-  APPLICANT_EMAIL, NOW, bankInput, branchInput, companyInput, consentsInput, employeesInput, fullInput, representativeInput,
+  APPLICANT_EMAIL, NOW, bankInput, branchInput, companyInput, consentsInput, employeesInput, fullInput, representativeInput, uploadedDocuments,
 } from '../support/store-application-fixture.js';
+
+const MORAL_DOCUMENTS = await uploadedDocuments('MORAL', 1);
 
 const expectError = (fn, code, check = () => {}) => assert.throws(fn, e => {
   assert.ok(e instanceof DomainError, `debe ser DomainError: ${e?.message}`);
@@ -42,7 +44,7 @@ function storedApplication(overrides = {}) {
     bank: { ...bank, clabeEncrypted: 'v1.y', clabeLast4: clabe.slice(-4), bankCode: clabe.slice(0, 3) },
     employees: s.employees.map(employeeForStorage),
     acceptedLegalTexts: applyConsents([], s.consents, NOW),
-    documents: documentSlots('MORAL', 1),
+    documents: structuredClone(MORAL_DOCUMENTS),
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,
@@ -296,7 +298,9 @@ describe('consentimientos y documentos', () => {
 
   test('espacios de documentos por tipo de persona y uno de permiso sanitario por sucursal', () => {
     const kinds = slots => slots.map(s => `${s.kind}${s.branchIndex ?? ''}`);
-    assert.deepEqual(kinds(documentSlots('FISICA', 2)), ['TAX_STATUS_CERTIFICATE', 'PROOF_OF_ADDRESS', 'REPRESENTATIVE_ID', 'BANK_STATEMENT', 'SANITARY_PERMIT0', 'SANITARY_PERMIT1']);
+    assert.deepEqual(kinds(documentSlots('FISICA', 2)), [
+      'TAX_STATUS_CERTIFICATE', 'ID_FRONT', 'ID_BACK', 'BANK_STATEMENT', 'SANITARY_PERMIT0', 'SANITARY_PERMIT1', 'BRANCH_ADDRESS_PROOF0', 'BRANCH_ADDRESS_PROOF1',
+    ]);
     assert.ok(kinds(documentSlots('MORAL', 0)).includes('INCORPORATION_DEED'));
     assert.ok(kinds(documentSlots('MORAL', 0)).includes('POWER_OF_ATTORNEY'));
     assert.ok(!kinds(documentSlots(null, 0)).includes('INCORPORATION_DEED'));

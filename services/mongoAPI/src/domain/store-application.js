@@ -7,7 +7,7 @@
 //   · el código de verificación del correo y el token opaco del borrador;
 //   · la normalización y validación del borrador (solo lo que llega) y la del
 //     envío (todo lo obligatorio, con la lista de campos que faltan);
-//   · los espacios de documentos por tipo (la carga es PIC-145);
+//   · los documentos obligatorios al enviar (sus reglas: store-application-documents.js);
 //   · la vista enmascarada que devuelve la API.
 // Sin MongoDB, Redis ni cifrado: los resolvers (store-application-resolvers.js)
 // cifran la CLABE y el número de identificación antes de guardarlos.
@@ -15,7 +15,8 @@
 
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { DomainError } from './errors.js';
-import { STORE_APPLICATION_CONFIG as CONFIG, DOCUMENT_SLOTS } from './store-application-config.js';
+import { STORE_APPLICATION_CONFIG as CONFIG } from './store-application-config.js';
+import { documentSlots, documentView, documentViolations, missingDocuments } from './store-application-documents.js';
 import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_KINDS, currentLegalVersion, legalKindForField } from './legal-documents.js';
 import {
   ageOn, clabeBank, clabeViolation, comparableName, curpBirthDate, curpViolation, isIsoDate, isMexicanState,
@@ -464,21 +465,8 @@ export function applyConsents(accepted = [], consents = {}, now = new Date()) {
 }
 
 // ---------- Espacios de documentos ----------
-// Los que tocan por tipo de persona (sin tipo aún: los comunes) y uno de permiso sanitario por sucursal.
-// Conserva el estado de los que ya existían.
-export function documentSlots(personType, branchCount, existing = []) {
-  const previous = new Map(existing.map(slot => [`${slot.kind}:${slot.branchIndex ?? ''}`, slot]));
-  const slots = [];
-  for (const def of DOCUMENT_SLOTS) {
-    if (personType ? !def.personTypes.includes(personType) : def.personTypes.length < CONFIG.personTypes.length) continue;
-    const indexes = def.perBranch ? Array.from({ length: branchCount }, (_, i) => i) : [null];
-    for (const branchIndex of indexes) {
-      const prior = previous.get(`${def.kind}:${branchIndex ?? ''}`);
-      slots.push({ kind: def.kind, branchIndex, status: prior?.status ?? 'MISSING' });
-    }
-  }
-  return slots;
-}
+// Por tipo de persona y sucursal; conservan lo cargado (store-application-documents.js).
+export { documentSlots };
 
 // ============================================================
 // Envío: completitud y reglas cruzadas sobre la solicitud guardada
@@ -540,11 +528,13 @@ export function missingFields(application) {
   for (const kind of LEGAL_DOCUMENT_KINDS) {
     if (accepted.get(kind) !== currentLegalVersion(kind)) out.push(`consents.${LEGAL_DOCUMENTS[kind].field}`);
   }
+  out.push(...missingDocuments(application));
   return out;
 }
 
-// Todo lo que impide enviar: primero los campos que faltan (APPLICATION_INCOMPLETE), luego las
-// reglas de formato de lo guardado y las cruzadas entre secciones.
+// Todo lo que impide enviar: primero los campos y documentos que faltan (APPLICATION_INCOMPLETE),
+// luego las reglas de formato de lo guardado, las cruzadas entre secciones y la vigencia de la
+// constancia fiscal (DOCUMENT_EXPIRED).
 export function assertSubmittable(application, { now = new Date() } = {}) {
   const fields = missingFields(application);
   if (fields.length) {
@@ -563,6 +553,7 @@ export function assertSubmittable(application, { now = new Date() } = {}) {
   if (application.bank && comparableName(application.bank.accountHolder) !== comparableName(application.company.legalName)) {
     violations.push({ field: 'bank.accountHolder', rule: 'ACCOUNT_HOLDER_MISMATCH' });
   }
+  violations.push(...documentViolations(application, now));
   throwIfViolations(violations);
 }
 
@@ -602,7 +593,9 @@ export function applicationView(app, { warnings = [] } = {}) {
       acceptedAt: accepted.get(kind)?.acceptedAt ?? null,
       upToDate: accepted.get(kind)?.version === currentLegalVersion(kind),
     })),
-    documents: app.documents ?? [],
+    // Rehechos sobre el tipo de persona y las sucursales actuales; sin public_id.
+    documents: documentSlots(app.company?.personType ?? null, (app.branches ?? []).length, app.documents ?? [])
+      .map(slot => documentView(slot, app)),
     warnings,
     submittedAt: app.submittedAt ?? null,
     createdAt: app.createdAt,

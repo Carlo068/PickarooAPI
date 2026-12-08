@@ -617,14 +617,29 @@ type Mutation {
   verifyStoreApplicationEmail(email: String!, code: String!): StoreApplicationAccess!
 
   """
-  Público: guarda el borrador por partes; solo valida lo que llega (reglas de mezcla en StoreApplicationInput). Solo en DRAFT o CHANGES_REQUESTED. Errores: APPLICATION_TOKEN_INVALID, APPLICATION_NOT_EDITABLE, INVALID_RFC, INVALID_CURP, INVALID_CLABE, INVALID_TAX_REGIME, INVALID_POSTAL_CODE o VALIDATION_ERROR (todos con violations: todas las reglas incumplidas). Si cambian las sucursales, los empleados pierden los índices que ya no existen y la respuesta trae warnings EMPLOYEE_BRANCHES_PRUNED.
+  Público: guarda el borrador por partes; solo valida lo que llega (reglas de mezcla en StoreApplicationInput). Solo en DRAFT o CHANGES_REQUESTED. Errores: APPLICATION_TOKEN_INVALID, APPLICATION_NOT_EDITABLE, INVALID_RFC, INVALID_CURP, INVALID_CLABE, INVALID_TAX_REGIME, INVALID_POSTAL_CODE o VALIDATION_ERROR (todos con violations: todas las reglas incumplidas). Si cambian las sucursales, los empleados pierden los índices que ya no existen y la respuesta trae warnings EMPLOYEE_BRANCHES_PRUNED; si cambian el tipo de persona o las sucursales, los documentos cargados de los espacios que desaparecen se borran, con un warning DOCUMENTS_DROPPED por cada uno.
   """
   saveStoreApplicationDraft(token: String!, input: StoreApplicationInput!): StoreApplication!
 
   """
-  Público: validación completa y envío a revisión (SUBMITTED). Errores: APPLICATION_INCOMPLETE (fields), los de saveStoreApplicationDraft y VALIDATION_ERROR con UNKNOWN_BRANCH o ACCOUNT_HOLDER_MISMATCH.
+  Público: validación completa y envío a revisión (SUBMITTED). Errores: APPLICATION_INCOMPLETE (fields, también los documentos obligatorios que faltan: documents.ID_FRONT, documents.SANITARY_PERMIT[0]), los de saveStoreApplicationDraft y VALIDATION_ERROR con UNKNOWN_BRANCH, ACCOUNT_HOLDER_MISMATCH o DOCUMENT_EXPIRED (constancia fiscal emitida hace más de 90 días).
   """
   submitStoreApplication(token: String!): StoreApplication!
+
+  """
+  Público: permiso de carga de un documento (privado) directo a Cloudinary; vence en 10 minutos. contentType: application/pdf, image/jpeg o image/png; size en bytes, máximo 10 MB. branchIndex solo en SANITARY_PERMIT y BRANCH_ADDRESS_PROOF. issuedOn (YYYY-MM-DD) obligatorio en TAX_STATUS_CERTIFICATE, de hace 90 días o menos. Solo en DRAFT o CHANGES_REQUESTED. Errores: APPLICATION_TOKEN_INVALID, APPLICATION_NOT_EDITABLE, INVALID_DOCUMENT_TYPE, DOCUMENT_TOO_LARGE, VALIDATION_ERROR (DOCUMENT_NOT_APPLICABLE, INVALID_BRANCH_INDEX, INVALID_SIZE, REQUIRED, INVALID_DATE, DOCUMENT_EXPIRED), RATE_LIMITED, SERVICE_UNAVAILABLE (STORE_APPLICATION_DOCUMENTS: carga de documentos desactivada).
+  """
+  requestStoreApplicationUpload(token: String!, kind: StoreApplicationDocumentKind!, branchIndex: Int, contentType: String!, size: Int!, issuedOn: String): StoreApplicationUploadTicket!
+
+  """
+  Público: tras subir el archivo, lo comprueba en Cloudinary (existe, privado, mismo tipo de recurso, formato y tamaño; un PDF, por su contenido) y marca el documento UPLOADED; reemplaza (y borra) el anterior. Errores: UPLOAD_NOT_FOUND (no existe, ya se confirmó o venció), UPLOAD_VERIFICATION_FAILED (reason NOT_UPLOADED: aún no llega, se puede reintentar; las demás razones descartan el archivo y la carga), los de requestStoreApplicationUpload.
+  """
+  confirmStoreApplicationUpload(token: String!, uploadId: ID!): StoreApplication!
+
+  """
+  Público: quita un documento cargado (vuelve a MISSING y se borra el archivo). Sin documento cargado no hace nada. Mismos errores que requestStoreApplicationUpload.
+  """
+  removeStoreApplicationDocument(token: String!, kind: StoreApplicationDocumentKind!, branchIndex: Int): StoreApplication!
 
   """
   Canjea un refresh token por una sesión nueva (permisos releídos de Neo4j) y otro refresh token. Público: no lleva Authorization. Un reintento con el mismo token dentro de la ventana de gracia devuelve el mismo resultado. Errores: INVALID_REFRESH_TOKEN, REFRESH_TOKEN_REUSED (borrar el token e ir al login), SERVICE_UNAVAILABLE (conservar el token y reintentar).
@@ -1525,25 +1540,45 @@ input StoreApplicationConsentsInput {
   employeeDataAuthorization: LegalConsentInput
 }
 
+"""
+Documentos de la solicitud. TAX_STATUS_CERTIFICATE: constancia de situación fiscal (≤ 90 días). ID_FRONT / ID_BACK:
+identificación del representante (el reverso es opcional con PASSPORT). BANK_STATEMENT: carátula del estado de cuenta con la
+CLABE. INCORPORATION_DEED y POWER_OF_ATTORNEY: solo persona MORAL. SANITARY_PERMIT (obligatorio) y BRANCH_ADDRESS_PROOF
+(opcional): uno por sucursal.
+"""
 enum StoreApplicationDocumentKind {
   TAX_STATUS_CERTIFICATE
-  PROOF_OF_ADDRESS
-  REPRESENTATIVE_ID
+  ID_FRONT
+  ID_BACK
   BANK_STATEMENT
   INCORPORATION_DEED
   POWER_OF_ATTORNEY
   SANITARY_PERMIT
+  BRANCH_ADDRESS_PROOF
 }
 
 """
-Espacio reservado para un documento; la carga llega en una tarea posterior.
+Un documento de la solicitud. Nunca trae URL: los archivos son privados.
 """
 type StoreApplicationDocumentSlot {
   kind: StoreApplicationDocumentKind!
 
-  """Sucursal del documento (permiso sanitario); null en los de la empresa."""
+  """
+  Sucursal del documento (SANITARY_PERMIT, BRANCH_ADDRESS_PROOF); null en los de la empresa.
+  """
   branchIndex: Int
   status: StoreApplicationDocumentStatus!
+
+  """True si hace falta para enviar."""
+  required: Boolean!
+
+  """application/pdf, image/jpeg o image/png; null si falta."""
+  contentType: String
+  bytes: Int
+
+  """Fecha de emisión declarada (YYYY-MM-DD); solo TAX_STATUS_CERTIFICATE."""
+  issuedOn: String
+  uploadedAt: DateTime
 }
 
 enum StoreApplicationDocumentStatus {
@@ -1669,9 +1704,29 @@ type StoreApplicationStatusChange {
   reason: String
 }
 
+"""Un campo del formulario de carga."""
+type StoreApplicationUploadField {
+  name: String!
+  value: String!
+}
+
+"""
+Permiso de carga: POST multipart/form-data a uploadUrl con todos los fields tal cual y el archivo en el campo `file`;
+luego confirmStoreApplicationUpload(uploadId) antes de expiresAt.
+"""
+type StoreApplicationUploadTicket {
+  uploadId: ID!
+  uploadUrl: String!
+  fields: [StoreApplicationUploadField!]!
+  expiresAt: DateTime!
+
+  """Tamaño máximo en bytes (10 MB)."""
+  maxBytes: Int!
+}
+
 type StoreApplicationWarning {
   """
-  EMPLOYEE_BRANCHES_PRUNED: el empleado perdió índices de sucursales que ya no existen.
+  EMPLOYEE_BRANCHES_PRUNED: el empleado perdió índices de sucursales que ya no existen. DOCUMENTS_DROPPED: se borró un documento cargado cuyo espacio ya no existe (field: documents.INCORPORATION_DEED, documents.SANITARY_PERMIT[1]).
   """
   code: String!
   field: String!
