@@ -1194,11 +1194,14 @@ Crear **`gateway/.env`** solo para ejecutar el gateway directamente sin el prelo
 
 ```dotenv
 PORT_GATEWAY=4000
+TRUST_PROXY_HOPS=0
 PORT_CAMPAMENTOS=4001
 PORT_AUDITORIA=4003
 ```
 
 `PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Con `npm run dev`, un solo `.env` raíz se comparte entre procesos; los archivos por servicio solo completan valores ausentes.
+
+`TRUST_PROXY_HOPS` configura cuántos proxies numéricos se confían en el Gateway. Para peticiones directas locales se usa `0`, por lo que el valor recibido en `X-Forwarded-For` no cambia la IP del socket. En Render la plantilla declara `1`: Render agrega la IP visitante al final de la cadena y Express calcula `req.ip` desde el proxy inmediato hacia el cliente. El Gateway reenvía esa IP resuelta como un solo valor a los subgrafos; no se debe leer manualmente el primer elemento ni habilitar `trust proxy=true`. La configuración admite enteros de `0` a `8` y el proceso falla al iniciar si el valor no es válido. Si cambia la topología de ingreso de Render, verifica la cadena real antes de modificar el número.
 
 ### Levantar servicios
 
