@@ -66,3 +66,21 @@ export const fullInput = () => ({
   employees: employeesInput(),
   consents: consentsInput(),
 });
+
+// Espacios de documentos ya cargados (PIC-145), como los deja confirmStoreApplicationUpload.
+// La constancia fiscal se declara emitida 10 días antes de NOW.
+export const ISSUED_ON = '2026-11-28';
+export async function uploadedDocuments(personType, branchCount) {
+  const { documentSlots } = await import('../../src/domain/store-application-documents.js');
+  return documentSlots(personType, branchCount).map((slot, i) => ({
+    ...slot,
+    status: 'UPLOADED',
+    contentType: 'application/pdf',
+    publicId: `pickaroo/private/store-applications/test${i}.pdf`,
+    resourceType: 'raw',
+    format: 'pdf',
+    bytes: 1000 + i,
+    uploadedAt: NOW,
+    ...(slot.kind === 'TAX_STATUS_CERTIFICATE' ? { issuedOn: ISSUED_ON } : {}),
+  }));
+}

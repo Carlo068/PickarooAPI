@@ -68,6 +68,7 @@ import { createPasswordRecoveryResolvers } from './infrastructure/password-recov
 import { createStoreApplicationResolvers } from './infrastructure/store-application-resolvers.js';
 import { createStoreApplicationCipher, resolveStoreApplicationKey } from './infrastructure/store-application-crypto.js';
 import { buildStoreApplicationCodeEmail } from './infrastructure/store-application-email-template.js';
+import { createStoreApplicationStorage } from './infrastructure/store-application-storage.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
 import {
@@ -84,6 +85,9 @@ const typeDefs = parse(fs.readFileSync(path.join(__dirname, 'schema.graphql'), '
 const storeApplicationKey = resolveStoreApplicationKey();
 if (storeApplicationKey.error) console.error(`🚨 ${storeApplicationKey.error}`);
 if (storeApplicationKey.warning) console.warn(`⚠️  ${storeApplicationKey.warning}`);
+// Documentos privados de las solicitudes (Cloudinary "authenticated"); null sin credenciales: carga desactivada.
+const storeApplicationStorage = createStoreApplicationStorage();
+if (!storeApplicationStorage) console.warn('⚠️  Cloudinary no está configurado: la carga de documentos del alta de tiendas responde SERVICE_UNAVAILABLE.');
 
 // ------------------------------------------------------------
 // Infraestructura: MongoDB
@@ -792,6 +796,7 @@ const storeApplicationResolvers = createStoreApplicationResolvers({
   enforceRateLimit: enforceAuthRateLimit,
   sendEmail: sendTransactionalEmail, buildEmail: buildStoreApplicationCodeEmail,
   emitEvent,
+  storage: storeApplicationStorage,
 });
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone

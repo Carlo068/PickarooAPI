@@ -2,6 +2,8 @@
 // código por correo → token del borrador → guardado por partes → envío → consulta.
 // Sin correo real en las pruebas: el código se fija en store_application_verifications
 // con el mismo HMAC que usa la API (llave de desarrollo, STORE_APPLICATION_ALLOW_DEV_KEY=true).
+// Documentos (PIC-145): el stack de pruebas no tiene Cloudinary (stack.js quita CLOUDINARY_*), así
+// que la carga responde SERVICE_UNAVAILABLE y los documentos cargados se fijan en la base.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { ok, fails, uid } from './client.js';
 import { createStoreApplicationCipher, resolveStoreApplicationKey } from '../../services/mongoAPI/src/infrastructure/store-application-crypto.js';
 import { LEGAL_DOCUMENTS } from '../../services/mongoAPI/src/domain/legal-documents.js';
+import { documentSlots } from '../../services/mongoAPI/src/domain/store-application-documents.js';
 
 const MONGO_API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'services', 'mongoAPI');
 const mongoose = createRequire(path.join(MONGO_API, 'package.json'))('mongoose');
@@ -35,10 +38,21 @@ const VIEW = `id status editable applicantEmail statusHistory { status reason }
   bank { clabeMasked resolvedBank { code name } accountHolder }
   employees { email role vehicleType }
   consents { kind currentVersion upToDate }
-  documents { kind branchIndex status }`;
+  documents { kind branchIndex status required contentType bytes issuedOn uploadedAt }`;
 const SAVE = `mutation($t: String!, $i: StoreApplicationInput!) { saveStoreApplicationDraft(token: $t, input: $i) { ${VIEW} } }`;
 const SUBMIT = `mutation($t: String!) { submitStoreApplication(token: $t) { ${VIEW} } }`;
 const STATUS = `query($t: String!) { storeApplicationStatus(token: $t) { ${VIEW} } }`;
+const REQUEST_UPLOAD = `mutation($t: String!, $k: StoreApplicationDocumentKind!, $b: Int, $c: String!, $s: Int!, $d: String) {
+  requestStoreApplicationUpload(token: $t, kind: $k, branchIndex: $b, contentType: $c, size: $s, issuedOn: $d) { uploadId uploadUrl fields { name value } expiresAt maxBytes } }`;
+const CONFIRM_UPLOAD = `mutation($t: String!, $u: ID!) { confirmStoreApplicationUpload(token: $t, uploadId: $u) { id } }`;
+const REMOVE_DOCUMENT = `mutation($t: String!, $k: StoreApplicationDocumentKind!, $b: Int) { removeStoreApplicationDocument(token: $t, kind: $k, branchIndex: $b) { id } }`;
+
+// Lo que deja confirmStoreApplicationUpload, escrito directo en la base (sin Cloudinary en las pruebas).
+const uploadedDocuments = (personType, branchCount) => documentSlots(personType, branchCount).map((slot, i) => ({
+  ...slot, status: 'UPLOADED', contentType: 'application/pdf', publicId: `pickaroo/private/store-applications/it${i}.pdf`,
+  resourceType: 'raw', format: 'pdf', bytes: 1024, uploadedAt: new Date(),
+  ...(slot.kind === 'TAX_STATUS_CERTIFICATE' ? { issuedOn: new Date().toISOString().slice(0, 10) } : {}),
+}));
 
 const fullInput = () => ({
   company: {
@@ -92,6 +106,16 @@ test('flujo completo: verificar, guardar por partes, enviar y consultar enmascar
   assert.equal(saved.legalRepresentative.idDocument.numberMasked, '****7890');
   assert.equal(saved.legalRepresentative.email, email);
 
+  // Sin documentos no se envía; con todos los obligatorios cargados, sí.
+  const incomplete = await fails('APPLICATION_INCOMPLETE', SUBMIT, { t: token });
+  assert.ok(incomplete.fields.includes('documents.ID_FRONT'));
+  assert.ok(incomplete.fields.includes('documents.SANITARY_PERMIT[0]'));
+  assert.ok(saved.documents.every(d => d.status === 'MISSING'));
+  await withDb(db => db.collection('store_applications').updateOne({ applicantEmail: email }, { $set: { documents: uploadedDocuments('MORAL', 1) } }));
+  const withDocuments = (await ok(STATUS, { t: token })).storeApplicationStatus;
+  assert.ok(withDocuments.documents.filter(d => d.required).every(d => d.status === 'UPLOADED' && d.contentType === 'application/pdf'));
+  assert.ok(!JSON.stringify(withDocuments).includes('pickaroo/private'));
+
   const submitted = (await ok(SUBMIT, { t: token })).submitStoreApplication;
   assert.equal(submitted.status, 'SUBMITTED');
   assert.equal(submitted.editable, false);
@@ -129,4 +153,18 @@ test('código incorrecto, sin código y token inválido', async () => {
   await fails('APPLICATION_TOKEN_INVALID', STATUS, { t: 'A'.repeat(43) });
   const none = await fails('VERIFICATION_CODE_INVALID', VERIFY, { e: `nadie-${uid()}@frutas.test`, c: '123456' });
   assert.equal(none.attemptsRemaining, undefined);
+});
+
+test('sin Cloudinary la carga de documentos responde SERVICE_UNAVAILABLE (STORE_APPLICATION_DOCUMENTS)', async () => {
+  const token = await openDraft(`tienda-${uid()}@frutas.test`);
+  for (const [query, variables] of [
+    [REQUEST_UPLOAD, { t: token, k: 'ID_FRONT', c: 'application/pdf', s: 1024 }],
+    [CONFIRM_UPLOAD, { t: token, u: 'nada' }],
+    [REMOVE_DOCUMENT, { t: token, k: 'ID_FRONT' }],
+  ]) {
+    const ext = await fails('SERVICE_UNAVAILABLE', query, variables);
+    assert.equal(ext.service, 'STORE_APPLICATION_DOCUMENTS');
+  }
+  // El resto del alta sigue funcionando.
+  assert.equal((await ok(STATUS, { t: token })).storeApplicationStatus.status, 'DRAFT');
 });

@@ -42,17 +42,61 @@ export const STORE_APPLICATION_CONFIG = Object.freeze({
     saveIp: 300,
     submitIp: 30,
     statusIp: 300,
+    // Documentos (PIC-145): cada operación cuenta por IP y por token; confirmar y quitar
+    // consultan o borran en Cloudinary (su Admin API tiene cuota por hora).
+    uploadIp: 120,
+    uploadToken: 60,
+    confirmIp: 120,
+    confirmToken: 60,
+    removeIp: 120,
+    removeToken: 60,
+  }),
+
+  // Documentos de la solicitud (PIC-145). Nunca públicos: Cloudinary con type "authenticated".
+  documents: Object.freeze({
+    maxBytes: 10 * 1024 * 1024,
+    // Tipos aceptados → cómo se guardan. PDF como recurso "raw" (se entrega tal cual) y su
+    // public_id lleva la extensión; las imágenes como "image" con su formato de Cloudinary.
+    contentTypes: Object.freeze({
+      'application/pdf': Object.freeze({ resourceType: 'raw', format: 'pdf' }),
+      'image/jpeg': Object.freeze({ resourceType: 'image', format: 'jpg' }),
+      'image/png': Object.freeze({ resourceType: 'image', format: 'png' }),
+    }),
+    folder: 'pickaroo/private/store-applications',
+    // Vida del permiso de carga: confirmar después responde UPLOAD_NOT_FOUND.
+    uploadTtlMs: 10 * 60_000,
+    // Cargas pedidas y aún sin confirmar por solicitud (las vencidas se descartan antes).
+    maxPendingUploads: 10,
+    // Cloudinary acepta una firma de carga hasta 1 hora después de su timestamp (no se puede
+    // acortar). Un public_id descartado se vuelve a borrar al cerrarse esa ventana (+5 min de
+    // margen) por si alguien lo subió con la misma firma después del primer borrado.
+    signatureWindowMs: 65 * 60_000,
+    // URL firmada de lectura para la revisión (PIC-146).
+    deliveryTtlSeconds: 5 * 60,
+    // Constancia de situación fiscal: emitida hace 90 días o menos al enviar.
+    taxCertificateMaxAgeDays: 90,
+    // Bitácora de accesos guardada en la solicitud (los más recientes).
+    accessLogMax: 500,
+    // Retención: borrar los archivos de solicitudes rechazadas y de borradores abandonados.
+    // Huérfanos: archivos de la carpeta privada que ninguna solicitud referencia, con más de
+    // 2 horas; por corrida, hasta `orphanMaxPages` páginas por tipo de recurso y `orphanMaxDeletes` borrados.
+    retention: Object.freeze({
+      rejectedDays: 90, abandonedDraftDays: 30, orphanMinAgeMs: 2 * 60 * 60_000, orphanPageSize: 500, orphanMaxPages: 10, orphanMaxDeletes: 500,
+    }),
   }),
 });
 
-// Espacios reservados para documentos (la carga llega en PIC-145). `personTypes` dice a quién
-// aplica cada uno; `perBranch` reserva uno por sucursal.
+// Documentos de la solicitud (PIC-145). `personTypes` dice a quién aplica cada uno; `perBranch`
+// reserva uno por sucursal; `required` si hace falta para enviar; `optionalForIdTypes` lo vuelve
+// opcional con ese tipo de identificación (el pasaporte no tiene reverso); `issuedOn` pide la
+// fecha de emisión que declara el solicitante.
 export const DOCUMENT_SLOTS = Object.freeze([
-  { kind: 'TAX_STATUS_CERTIFICATE', personTypes: ['FISICA', 'MORAL'] }, // constancia de situación fiscal
-  { kind: 'PROOF_OF_ADDRESS', personTypes: ['FISICA', 'MORAL'] }, // comprobante del domicilio fiscal
-  { kind: 'REPRESENTATIVE_ID', personTypes: ['FISICA', 'MORAL'] }, // identificación del representante
-  { kind: 'BANK_STATEMENT', personTypes: ['FISICA', 'MORAL'] }, // carátula del estado de cuenta (CLABE)
-  { kind: 'INCORPORATION_DEED', personTypes: ['MORAL'] }, // acta constitutiva
-  { kind: 'POWER_OF_ATTORNEY', personTypes: ['MORAL'] }, // poder del representante
-  { kind: 'SANITARY_PERMIT', personTypes: ['FISICA', 'MORAL'], perBranch: true }, // aviso COFEPRIS o licencia
+  { kind: 'TAX_STATUS_CERTIFICATE', personTypes: ['FISICA', 'MORAL'], required: true, issuedOn: true }, // constancia de situación fiscal (≤ 3 meses)
+  { kind: 'ID_FRONT', personTypes: ['FISICA', 'MORAL'], required: true }, // identificación del representante, frente
+  { kind: 'ID_BACK', personTypes: ['FISICA', 'MORAL'], required: true, optionalForIdTypes: ['PASSPORT'] }, // reverso
+  { kind: 'BANK_STATEMENT', personTypes: ['FISICA', 'MORAL'], required: true }, // carátula del estado de cuenta (CLABE)
+  { kind: 'INCORPORATION_DEED', personTypes: ['MORAL'], required: true }, // acta constitutiva
+  { kind: 'POWER_OF_ATTORNEY', personTypes: ['MORAL'], required: true }, // poder notarial del representante
+  { kind: 'SANITARY_PERMIT', personTypes: ['FISICA', 'MORAL'], perBranch: true, required: true }, // aviso COFEPRIS o licencia
+  { kind: 'BRANCH_ADDRESS_PROOF', personTypes: ['FISICA', 'MORAL'], perBranch: true, required: false }, // comprobante de domicilio de la sucursal
 ]);
