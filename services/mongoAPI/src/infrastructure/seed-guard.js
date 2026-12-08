@@ -12,6 +12,8 @@ export const SEED_PASSWORD_DEFAULTS = {
   SEED_DELIVERY2_PASSWORD: 'Delivery1234',
   SEED_HUERTA_MANAGER_PASSWORD: 'Manager1234',
   SEED_HUERTA_STAFF_PASSWORD: 'Staff1234',
+  SEED_HUERTA_OWNER_PASSWORD: 'Owner1234',
+  SEED_HUERTA_DELIVERY_PASSWORD: 'Delivery1234',
 };
 
 // Contraseña efectiva de cada variable y las que no estaban definidas.

@@ -1930,5 +1930,5 @@ console.log(`🛒 Subgrafo Pickaroo (catálogo + órdenes) listo en: ${url}`);
 
 if (process.env.SEED === 'true') {
   const { seed } = await import('./infrastructure/seed.js');
-  await seed({ User, Category, Product, Package, Store });
+  await seed({ User, Category, Product, Package, Store, Order, locationStore });
 }

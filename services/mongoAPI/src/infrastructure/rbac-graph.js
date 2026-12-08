@@ -225,6 +225,21 @@ export async function setStoreOwner(userId, storeId) {
   return row.previousOwnerIds.filter(Boolean);
 }
 
+// Seed helper: add the ownership edge only when the user's effective role is
+// already OWNER. Unlike setStoreOwner, this never changes an administrator's
+// role assignment or replaces another store owner.
+export async function ensureStoreOwner(userId, storeId) {
+  assertReady();
+  const [row] = await writeQuery(
+    `MATCH (u:User {id: $userId})-[:HAS_ROLE]->(:Role {name: 'OWNER'})
+     MATCH (s:Store {id: $storeId})
+     MERGE (u)-[:OWNS]->(s)
+     RETURN s.name AS store`,
+    { userId: String(userId), storeId: String(storeId) },
+  );
+  return row?.store ?? null;
+}
+
 // Role and WORKS_AT are committed together after the resolver validates the
 // actor's store scope and any cross-store impact of the global user role.
 export async function assignStoreStaffRole(userId, storeId, roleName) {
