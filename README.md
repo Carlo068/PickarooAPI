@@ -1298,20 +1298,23 @@ En una base vacía crea dos negocios independientes del marketplace:
 
 - La sucursal `CARNYFRUT Centro`, con tarifa de reparto de $35 y envío gratuito desde $400 después de descuentos.
 - La sucursal `Frutería La Huerta` (Calle Libertad 450, Col. Obrera), con tarifa de reparto de $25 y envío gratuito desde $250.
-- Ocho usuarios de demostración (contraseñas solo de desarrollo). El seed asigna la contraseña también a usuarios demo ya existentes que no tengan una.
+- Diez usuarios de demostración (contraseñas solo de desarrollo). El seed asigna la contraseña también a usuarios demo ya existentes que no tengan una.
 
-  | Correo | Rol | Sucursal (`WORKS_AT`) | Contraseña | Variable para cambiarla |
+  | Correo | Rol | Sucursal / acceso | Contraseña | Variable para cambiarla |
   |---|---|---|---|---|
   | `admin@carnyfrut.mx` | ADMIN | todas (`scope:all_stores`) | `Admin1234` | `SEED_ADMIN_PASSWORD` |
   | `gerente@carnyfrut.mx` | MANAGER | CARNYFRUT Centro | `Manager1234` | `SEED_MANAGER_PASSWORD` |
   | `empleado@carnyfrut.mx` | STAFF | CARNYFRUT Centro | `Staff1234` | `SEED_STAFF_PASSWORD` |
   | `repartidor@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY_PASSWORD` |
   | `repartidor2@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY2_PASSWORD` |
+  | `dueno@lahuerta.mx` | OWNER | Frutería La Huerta (`OWNS`) | `Owner1234` | `SEED_HUERTA_OWNER_PASSWORD` |
   | `gerente@lahuerta.mx` | MANAGER | Frutería La Huerta | `Manager1234` | `SEED_HUERTA_MANAGER_PASSWORD` |
   | `empleado@lahuerta.mx` | STAFF | Frutería La Huerta | `Staff1234` | `SEED_HUERTA_STAFF_PASSWORD` |
+  | `repartidor@lahuerta.mx` | DELIVERY | Frutería La Huerta | `Delivery1234` | `SEED_HUERTA_DELIVERY_PASSWORD` |
   | `cliente@demo.mx` | CUSTOMER (con dirección predeterminada) | — | `Cliente1234` | `SEED_CUSTOMER_PASSWORD` |
 
-- En Neo4j, los ocho usuarios con su rol y el personal asignado a su sucursal (`WORKS_AT`). Un rol ya existente en el grafo no se cambia. Si Neo4j no está arriba durante el seed, el personal queda sin sucursal hasta volver a ejecutarlo.
+- En Neo4j, los diez usuarios con su rol, el personal asignado a su sucursal (`WORKS_AT`) y el propietario de La Huerta (`OWNS`). Un rol ya existente en el grafo no se cambia. Si Neo4j no está arriba durante el seed, el personal queda sin sucursal hasta volver a ejecutarlo.
+- Catorce pedidos de demostración idempotentes: uno por cada estado permitido en cada sucursal. No reservan ni descuentan inventario; incluyen direcciones de ejemplo para entrega y dos pedidos `IN_DELIVERY` (uno por tienda) con repartidor y ubicación en Redis. Al volver a ejecutar el seed, la ubicación se renueva respetando el TTL configurado.
 - Cuatro categorías globales: Carnes, Frutas, Verduras y Abarrotes.
 - En CARNYFRUT Centro: once productos y un paquete familiar para carne asada con ocho productos; una promoción del 15% incrustada en el producto Plátano.
 - En Frutería La Huerta: seis productos de Frutas y Verduras (manzana, naranja, aguacate, jitomate, chile jalapeño y papa) y el paquete "Canasta para guacamole y salsa" con tres de ellos.
@@ -1632,7 +1635,7 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 | `STORE_APPLICATION_ENCRYPTION_KEY` | base64 de 32 bytes (`openssl rand -base64 32`) | Cifra la CLABE y la identificación de las solicitudes de alta de tienda. Sin ella el servicio arranca pero el alta de tiendas responde `SERVICE_UNAVAILABLE` (no definir `STORE_APPLICATION_ALLOW_DEV_KEY` en producción: se ignora). Guardarla aparte; cambiarla deja ilegibles los datos ya cifrados. |
 | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | credenciales de Cloudinary | Imágenes del catálogo y documentos privados del alta de tiendas. Sin ellas la carga de documentos responde `SERVICE_UNAVAILABLE` y no se puede enviar una solicitud. La retención de documentos es un Cron Job aparte (sección "Documentos de la solicitud"). |
 | `SEED` | `true` solo en el primer despliegue; después `false` | Carga los datos de demostración (la sección 11 explica las cuentas). Es idempotente, pero no hace falta repetirlo. |
-| `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
+| `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_OWNER_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD`, `SEED_HUERTA_DELIVERY_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
 | `GATEWAY_COMPOSE_RETRIES` | opcional | Intentos de composición inicial del Gateway, uno cada 2 s. Por omisión 15 y, con `NODE_ENV=production`, 90 (~3 min, el arranque en frío de las bases alojadas). |
 | `CORS_ORIGIN` | orígenes separados por comas | Sin definir, CORS queda abierto. Ejemplo: la URL del dashboard. Se ignora la barra final de cada origen. |
 | `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |

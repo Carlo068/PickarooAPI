@@ -16,6 +16,7 @@ import { hashPassword } from './passwords.js';
 import { isNeo4jReady } from './neo4j.js';
 import * as rbac from './rbac-graph.js';
 import { seedPasswords, seedBlockedBy } from './seed-guard.js';
+import { seedDemoOrders } from './seed-orders.js';
 
 async function ensure(Model, filter, doc) {
   const existing = await Model.findOne(filter);
@@ -23,7 +24,7 @@ async function ensure(Model, filter, doc) {
   return Model.create({ ...filter, ...doc });
 }
 
-export async function seed({ User, Category, Product, Package, Store }) {
+export async function seed({ User, Category, Product, Package, Store, Order, locationStore }) {
   // En producción no se crean usuarios con las contraseñas públicas de demostración: si falta alguna
   // SEED_*_PASSWORD se omite el seed completo (se registra el error; el servidor sigue arrancando).
   const missing = seedBlockedBy(process.env);
@@ -95,11 +96,16 @@ export async function seed({ User, Category, Product, Package, Store }) {
   const huertaPassword = role => passwords[`SEED_HUERTA_${role}_PASSWORD`];
   const huertaStaff = [];
   for (const { email, name, role } of [
+    { email: 'dueno@lahuerta.mx', name: 'Propietario La Huerta', role: 'OWNER' },
     { email: 'gerente@lahuerta.mx', name: 'Gerente La Huerta', role: 'MANAGER' },
     { email: 'empleado@lahuerta.mx', name: 'Empleado La Huerta', role: 'STAFF' },
+    { email: 'repartidor@lahuerta.mx', name: 'Repartidor La Huerta', role: 'DELIVERY' },
   ]) {
     const user = await ensure(User, { email }, { name, role });
-    await ensurePassword(user, huertaPassword(role));
+    const passwordKey = role === 'OWNER' ? 'OWNER' : role;
+    await ensurePassword(user, role === 'OWNER'
+      ? passwords.SEED_HUERTA_OWNER_PASSWORD
+      : role === 'DELIVERY' ? passwords.SEED_HUERTA_DELIVERY_PASSWORD : huertaPassword(passwordKey));
     huertaStaff.push(user);
   }
 
@@ -176,10 +182,28 @@ export async function seed({ User, Category, Product, Package, Store }) {
     await rbac.syncStores([store, huerta]);
     for (const u of people) await rbac.ensureUser({ id: u._id, email: u.email, name: u.name }, u.role);
     for (const u of staff) await rbac.assignStore(u._id, store._id);
-    for (const u of huertaStaff) await rbac.assignStore(u._id, huerta._id);
-    console.log(`🌿 Seed Neo4j: ${people.length} usuarios con rol; ${staff.length} asignados a "${store.name}" y ${huertaStaff.length} a "${huerta.name}".`);
+    for (const u of huertaStaff.filter(u => u.role !== 'OWNER')) await rbac.assignStore(u._id, huerta._id);
+    const owner = huertaStaff.find(u => u.role === 'OWNER');
+    const ownedStore = owner ? await rbac.ensureStoreOwner(owner._id, huerta._id) : null;
+    if (!ownedStore) console.warn('⚠️  La cuenta demo de propietario ya tiene otro rol en Neo4j; no se alteró el rol ni se asignó la sucursal.');
+    console.log(`🌿 Seed Neo4j: ${people.length} usuarios con rol; ${staff.length} asignados a "${store.name}" y ${huertaStaff.filter(u => u.role !== 'OWNER').length} a "${huerta.name}"; propietario ${ownedStore ? 'asignado' : 'sin cambios de rol'}.`);
   } else {
     console.warn('⚠️  Seed sin Neo4j: los usuarios tomarán su rol al iniciar sesión, pero el personal quedará sin sucursal hasta volver a correr el seed con Neo4j arriba.');
+  }
+
+  if (Order) {
+    const manager = staff.find(u => u.role === 'MANAGER');
+    const huertaManager = huertaStaff.find(u => u.role === 'MANAGER');
+    const huertaDriver = huertaStaff.find(u => u.role === 'DELIVERY');
+    await seedDemoOrders({
+      Order,
+      customer: cliente,
+      locationStore,
+      stores: [
+        { store, manager, driver: staff.find(u => u.role === 'DELIVERY'), product: prod['Arrachera marinada'], deliveryFee: store.deliveryFee },
+        { store: huerta, manager: huertaManager, driver: huertaDriver, product: prodHuerta['Manzana roja'], deliveryFee: huerta.deliveryFee },
+      ],
+    });
   }
 
   const products = Object.keys(prod).length + Object.keys(prodHuerta).length;

@@ -109,8 +109,12 @@ services:
         sync: false
       - key: SEED_DELIVERY2_PASSWORD
         sync: false
+      - key: SEED_HUERTA_OWNER_PASSWORD
+        sync: false
       - key: SEED_HUERTA_MANAGER_PASSWORD
         sync: false
       - key: SEED_HUERTA_STAFF_PASSWORD
+        sync: false
+      - key: SEED_HUERTA_DELIVERY_PASSWORD
         sync: false
       # Opcional: CORS_ORIGIN con los orígenes del dashboard separados por comas (vacío = abierto).
