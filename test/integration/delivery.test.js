@@ -104,8 +104,9 @@ test('availableDeliveries lists only READY, DELIVERY, unassigned orders of the d
 
 test('drivers racing for the same order: exactly one wins, the others get ORDER_NOT_AVAILABLE (TAKEN)', async () => {
   const order = await deliveryOrder();
-  // Los dos repartidores del seed (repartidor y repartidor2) y dos más de la misma sucursal.
-  const tokens = [await tokenOf('DELIVERY'), await tokenOf('DELIVERY2'), (await newDriver()).token, (await newDriver()).token];
+  // Cuatro repartidores nuevos de la misma sucursal: los del seed ya llevan una
+  // entrega IN_DELIVERY de los pedidos de demostración y responderían ALREADY_DELIVERING.
+  const tokens = await Promise.all([1, 2, 3, 4].map(async () => (await newDriver()).token));
   const results = await Promise.all(tokens.map(token => gql(ACCEPT_DELIVERY, { id: order.id }, token)));
   const winners = results.map((r, i) => [r, tokens[i]]).filter(([r]) => !r.errors);
   assert.equal(winners.length, 1, JSON.stringify(results));
@@ -115,7 +116,7 @@ test('drivers racing for the same order: exactly one wins, the others get ORDER_
   }
   const [[won, winnerToken]] = winners;
   assert.equal((await orderAs(order.id, await tokenOf('ADMIN'))).driver.id, won.data.acceptDelivery.driver.id);
-  // Deja libres a los repartidores del seed para otras pruebas.
+  // Deja libre la orden.
   await ok(RELEASE, { id: order.id }, winnerToken);
 });
 
