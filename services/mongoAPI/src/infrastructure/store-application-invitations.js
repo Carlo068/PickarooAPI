@@ -12,6 +12,11 @@
 //   resendPendingInvitations()                    las FAILED y las PENDING abandonadas hace
 //                                                 más de 10 min, hasta 10 intentos
 //                                                 (npm run resend:store-invitations)
+//   reissue(invitation)                           reenvío pedido por el OWNER o un ADMIN
+//                                                 (PIC-149): aunque ya se haya enviado o
+//                                                 vencido; token nuevo, 7 días más y los
+//                                                 intentos desde 1. El token anterior deja
+//                                                 de servir.
 // Ni el token ni la liga van a logs ni a la bitácora.
 // ============================================================
 
@@ -24,14 +29,20 @@ const RESEND_BATCH = 200;
 
 /** Builds the invitation e-mail delivery (rotates the token, sends, records the outcome). */
 export function createStoreInvitationDelivery({ StoreInvitation, sendEmail, buildEmail, clock = () => new Date(), createToken = createInvitationToken }) {
-  // 'SENT' | 'FAILED' | 'SKIPPED' (otro envío la tomó o ya no está pendiente).
-  async function deliver(invitation) {
+  // 'SENT' | 'FAILED' | 'SKIPPED' (otro envío la tomó o ya no está pendiente). Con `reissue`
+  // también reenvía una ya enviada (o vencida) y reinicia sus intentos.
+  async function deliver(invitation, { reissue = false } = {}) {
     const now = clock();
     const token = createToken();
     const tokenHash = hashInvitationToken(token);
+    const fresh = { tokenHash, expiresAt: invitationExpiresAt(now), emailLastAttemptAt: now };
     const claimed = await StoreInvitation.updateOne(
-      { _id: invitation._id, tokenHash: invitation.tokenHash, status: 'PENDING', emailStatus: { $ne: 'SENT' } },
-      { $set: { tokenHash, expiresAt: invitationExpiresAt(now), emailLastAttemptAt: now }, $inc: { emailAttempts: 1 } },
+      reissue
+        ? { _id: invitation._id, tokenHash: invitation.tokenHash, status: 'PENDING' }
+        : { _id: invitation._id, tokenHash: invitation.tokenHash, status: 'PENDING', emailStatus: { $ne: 'SENT' } },
+      reissue
+        ? { $set: { ...fresh, emailStatus: 'PENDING', emailAttempts: 1, emailError: null, emailSentAt: null } }
+        : { $set: fresh, $inc: { emailAttempts: 1 } },
     );
     if (!claimed.matchedCount) return 'SKIPPED';
     try {
@@ -90,5 +101,7 @@ export function createStoreInvitationDelivery({ StoreInvitation, sendEmail, buil
     return deliverAll(invitations);
   }
 
-  return { deliver, deliverApplicationInvitations, resendPendingInvitations };
+  const reissue = invitation => deliver(invitation, { reissue: true });
+
+  return { deliver, deliverApplicationInvitations, resendPendingInvitations, reissue };
 }

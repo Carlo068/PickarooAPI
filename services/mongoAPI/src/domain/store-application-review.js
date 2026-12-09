@@ -37,7 +37,7 @@ export const REVIEW_LIMITS = Object.freeze({
 
 export const INVITATION_KINDS = Object.freeze(['OWNER', 'EMPLOYEE']);
 export const INVITATION_ROLES = Object.freeze(['OWNER', 'MANAGER', 'STAFF', 'DELIVERY']);
-// Solo PENDING se usa aquí; aceptarla o revocarla es PIC-149.
+// Aquí solo se crean PENDING; aceptarlas (ACCEPTED) es PIC-149 (domain/store-invitations.js).
 export const INVITATION_STATUSES = Object.freeze(['PENDING', 'ACCEPTED', 'REVOKED']);
 export const INVITATION_EMAIL_STATUSES = Object.freeze(['PENDING', 'SENT', 'FAILED']);
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60_000;

@@ -17,6 +17,10 @@ export const LEGAL_DOCUMENTS = Object.freeze({
 
 export const LEGAL_DOCUMENT_KINDS = Object.freeze(Object.keys(LEGAL_DOCUMENTS));
 
+// Aviso de privacidad para empleados: lo acepta cada empleado al aceptar su invitación (PIC-149).
+// No es parte de los consentimientos de la solicitud, por eso no está en LEGAL_DOCUMENTS.
+export const EMPLOYEE_PRIVACY_NOTICE = Object.freeze({ kind: 'EMPLOYEE_PRIVACY_NOTICE', version: 'draft-2026-12' });
+
 export const currentLegalVersion = kind => LEGAL_DOCUMENTS[kind]?.version ?? null;
 
 // Tipo de texto a partir del campo del input de consentimientos (privacyNotice → PRIVACY_NOTICE).

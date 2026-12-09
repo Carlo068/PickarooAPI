@@ -246,6 +246,32 @@ async function authPayload(user, access, issued, refreshToken) {
   };
 }
 
+// Sesión nueva de `user` exactamente como la del login: acceso de Neo4j, JWT, sesión en Redis y
+// una familia nueva de refresh tokens (un dispositivo), con LOGIN_SUCCESS. No valida
+// credenciales: quien la llama ya lo hizo (login, o la aceptación de una invitación de tienda,
+// PIC-149) y la llama dentro del lock del usuario (withUserLifecycleLock).
+export async function openUserSession(redisClient, user, ctx) {
+  if (!redisClient.isReady) throw sessionsUnavailable();
+  const access = await resolveAccess(user, ctx);
+  const issued = issueSession(user, access, ctx);
+  const { userId, jti } = issued;
+
+  // Familia nueva de refresh tokens (un dispositivo); en Redis solo va el hash.
+  const refreshToken = generateRefreshToken();
+  const record = newRefreshRecord({ userId, familyId: randomUUID(), ttlSeconds: REFRESH_TTL_SECONDS });
+
+  // Sesión con TTL, índice y familia refresh dentro de una transacción.
+  const multi = redisClient.multi()
+    .set(sessionKey(jti), JSON.stringify(issued.session), { expiration: { type: 'EX', value: SESSION_TTL_SECONDS } })
+    .sAdd(userSessionsKey(userId), jti)
+    .expire(userSessionsKey(userId), SESSION_TTL_SECONDS);
+  await refreshStoreOf(redisClient).addFamily(multi, { hash: hashRefreshToken(refreshToken), record, jti }).exec();
+  console.log(`🔑 Sesión iniciada: ${sessionKey(jti)} rol=${access.role} (TTL ${SESSION_TTL_SECONDS}s)`);
+
+  emitEvent(loginSuccessEvent({ userId, access, jti, familyId: record.familyId }), ctx);
+  return authPayload(user, access, issued, refreshToken);
+}
+
 // Revoca todas las sesiones y todos los refresh tokens de un usuario. Devuelve
 // cuántas sesiones seguían activas y cuántas familias tenían un token vigente.
 // Sin Redis, o si falla a mitad, lanza SERVICE_UNAVAILABLE (SESSIONS): nunca
@@ -472,24 +498,7 @@ export const createAuthResolvers = (redisClient, emit = emitEvent) => {
             throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
           }
 
-          const access = await resolveAccess(user, ctx);
-          const issued = issueSession(user, access, ctx);
-          const { userId, jti } = issued;
-
-          // Familia nueva de refresh tokens (un dispositivo); en Redis solo va el hash.
-          const refreshToken = generateRefreshToken();
-          const record = newRefreshRecord({ userId, familyId: randomUUID(), ttlSeconds: REFRESH_TTL_SECONDS });
-
-          // Sesión con TTL, índice y familia refresh dentro de una transacción.
-          const multi = redisClient.multi()
-            .set(sessionKey(jti), JSON.stringify(issued.session), { expiration: { type: 'EX', value: SESSION_TTL_SECONDS } })
-            .sAdd(userSessionsKey(userId), jti)
-            .expire(userSessionsKey(userId), SESSION_TTL_SECONDS);
-          await refreshStore.addFamily(multi, { hash: hashRefreshToken(refreshToken), record, jti }).exec();
-          console.log(`🔑 Sesión iniciada: ${sessionKey(jti)} rol=${access.role} (TTL ${SESSION_TTL_SECONDS}s)`);
-
-          emitEvent(loginSuccessEvent({ userId, access, jti, familyId: record.familyId }), ctx);
-          return authPayload(user, access, issued, refreshToken);
+          return openUserSession(redisClient, user, ctx);
         });
       },
 

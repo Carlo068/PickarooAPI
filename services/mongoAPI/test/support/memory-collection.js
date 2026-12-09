@@ -1,5 +1,5 @@
 // Colección en memoria con la parte de la API de Mongoose que usan la revisión y el alta de
-// tiendas (PIC-146): rutas con punto, $in, $ne, $lt, $gt, $exists, $regex, $or; $set, $unset,
+// tiendas (PIC-146) y las invitaciones (PIC-149): rutas con punto, $in, $ne, $lt, $gt, $exists, $regex, $or; $set, $unset,
 // $inc, $push; find con sort, skip y limit; create con arreglo e índices únicos (E11000); deleteMany.
 // Las proyecciones y la sesión se ignoran. `failNext(method)` hace fallar la siguiente llamada.
 
@@ -43,6 +43,8 @@ function matchesValue(actual, expected) {
     });
   }
   if (expected === null) return actual == null;
+  // Como Mongo: un valor contra un arreglo coincide si algún elemento es igual.
+  if (Array.isArray(actual) && !Array.isArray(expected)) return actual.some(item => same(item, expected));
   return actual !== undefined && same(actual, expected);
 }
 
