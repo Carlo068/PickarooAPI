@@ -4,6 +4,7 @@
 //   SECRET_STRIPE_KEY                sk_test_… / sk_live_… (o rk_… restringida)
 //   PUBLISHABLE_STRIPE_KEY           pk_test_… / pk_live_… del mismo modo que la secreta
 //   STRIPE_ACCOUNTS_WEBHOOK_SECRET   whsec_… del destino de eventos "thin" de las cuentas
+//   STRIPE_PAYMENTS_WEBHOOK_SECRET   whsec_… del destino de eventos "snapshot" de los pagos (PIC-166)
 //   PORT_WEBHOOKS                    puerto local del receptor de webhooks (4002)
 //
 // Sin llave secreta mongoAPI arranca igual (un aviso) y las mutaciones de pagos responden
@@ -18,6 +19,7 @@ export const STRIPE_ENV = Object.freeze({
   SECRET_KEY: 'SECRET_STRIPE_KEY',
   PUBLISHABLE_KEY: 'PUBLISHABLE_STRIPE_KEY',
   WEBHOOK_SECRET: 'STRIPE_ACCOUNTS_WEBHOOK_SECRET',
+  PAYMENTS_WEBHOOK_SECRET: 'STRIPE_PAYMENTS_WEBHOOK_SECRET',
   WEBHOOK_PORT: 'PORT_WEBHOOKS',
 });
 
@@ -38,14 +40,15 @@ export const webhookPort = (env = process.env) => {
 //   configured,            hay llave secreta válida: se puede llamar a Stripe
 //   secretKey, livemode,   (solo con configured)
 //   publishableKey,        null si falta, es inválida o de otro modo (onboarding desactivado)
-//   webhookSecret,         null si falta o es inválido (receptor de webhooks apagado)
+//   webhookSecret,         null si falta o es inválido (receptor de webhooks de cuentas apagado)
+//   paymentsWebhookSecret, null si falta o es inválido (receptor de webhooks de pagos apagado)
 //   webhookPort,
 //   errors: [..], warnings: [..]   para registrar al arrancar
 // }
 export function resolvePaymentsConfig(env = process.env) {
   const errors = [];
   const warnings = [];
-  const base = { configured: false, secretKey: null, livemode: false, publishableKey: null, webhookSecret: null, webhookPort: webhookPort(env), errors, warnings };
+  const base = { configured: false, secretKey: null, livemode: false, publishableKey: null, webhookSecret: null, paymentsWebhookSecret: null, webhookPort: webhookPort(env), errors, warnings };
 
   const secretKey = read(env, STRIPE_ENV.SECRET_KEY);
   if (!secretKey) {
@@ -84,6 +87,15 @@ export function resolvePaymentsConfig(env = process.env) {
     errors.push(`${STRIPE_ENV.WEBHOOK_SECRET} no tiene el formato de un secreto de firma de Stripe (whsec_): el receptor de webhooks no arranca.`);
   } else {
     config.webhookSecret = webhookSecret;
+  }
+
+  const paymentsWebhookSecret = read(env, STRIPE_ENV.PAYMENTS_WEBHOOK_SECRET);
+  if (!paymentsWebhookSecret) {
+    warnings.push(`${STRIPE_ENV.PAYMENTS_WEBHOOK_SECRET} no está definida: el receptor de webhooks de pagos no arranca (las órdenes con tarjeta solo se concilian con el barrido de vencidas).`);
+  } else if (!WEBHOOK_SECRET.test(paymentsWebhookSecret)) {
+    errors.push(`${STRIPE_ENV.PAYMENTS_WEBHOOK_SECRET} no tiene el formato de un secreto de firma de Stripe (whsec_): el receptor de webhooks de pagos no arranca.`);
+  } else {
+    config.paymentsWebhookSecret = paymentsWebhookSecret;
   }
 
   return config;

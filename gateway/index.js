@@ -9,7 +9,7 @@ import { ApolloGateway, IntrospectAndCompose, RemoteGraphQLDataSource } from '@a
 import { gatewayPort, subgraphList, includeStacktrace, corsOptions, composeRetries, trustedProxyHops } from './config.js';
 import { clientContext } from './client-context.js';
 import { forwardClientHeaders } from './request-headers.js';
-import { STRIPE_ACCOUNTS_WEBHOOK_PATH, MAX_WEBHOOK_BODY, webhookTargetUrl, createStripeWebhookProxy } from './stripe-webhook-proxy.js';
+import { STRIPE_WEBHOOK_PATHS, MAX_WEBHOOK_BODY, webhookTargetUrl, createStripeWebhookProxy } from './stripe-webhook-proxy.js';
 
 const port = gatewayPort();
 // Catálogo/órdenes (mongoAPI) y, si AUDIT_ENABLED no es false, la bitácora (auditAPI).
@@ -57,8 +57,10 @@ const app = express();
 app.set('trust proxy', trustedProxyHops());
 // Health check sin autenticación ni dependencias (Render lo consulta con un GET simple).
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
-// Webhooks de Stripe: antes de GraphQL y con el cuerpo crudo (la firma va sobre los bytes exactos).
-app.post(STRIPE_ACCOUNTS_WEBHOOK_PATH, express.raw({ type: () => true, limit: MAX_WEBHOOK_BODY }), createStripeWebhookProxy({ targetUrl: webhookTargetUrl() }));
+// Webhooks de Stripe (cuentas y pagos): antes de GraphQL y con el cuerpo crudo (la firma va sobre los bytes exactos).
+for (const path of STRIPE_WEBHOOK_PATHS) {
+  app.post(path, express.raw({ type: () => true, limit: MAX_WEBHOOK_BODY }), createStripeWebhookProxy({ targetUrl: webhookTargetUrl(process.env, path) }));
+}
 // GraphQL en la raíz, igual que antes (los clientes apuntan a http://host:4000/).
 app.use('/', cors(corsOptions()), express.json({ limit: '50mb' }), expressMiddleware(server, { context: clientContext }));
 httpServer.on('request', app);

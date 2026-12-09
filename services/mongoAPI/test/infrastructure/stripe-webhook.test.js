@@ -1,13 +1,15 @@
 // Receptor de webhooks de Stripe (src/infrastructure/stripe-webhook.js): firma de eventos
 // "thin" v2 con el SDK real (sin red), tipos que se procesan, cuenta desconocida, duplicados,
-// fallos y el listener HTTP (ruta, método y tamaño del cuerpo).
+// fallos y el listener HTTP (ruta, método y tamaño del cuerpo). PIC-166: el destino de pagos
+// (eventos "snapshot" v1) y el listener con una ruta por destino.
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import Stripe from 'stripe';
 import { DomainError } from '../../src/domain/errors.js';
 import {
-  STRIPE_ACCOUNTS_WEBHOOK_PATH, createAccountsWebhookHandler, createWebhookRequestListener, startWebhookServer,
+  STRIPE_ACCOUNTS_WEBHOOK_PATH, STRIPE_PAYMENTS_WEBHOOK_PATH,
+  createAccountsWebhookHandler, createPaymentsWebhookHandler, createWebhookRequestListener, startWebhookServer,
 } from '../../src/infrastructure/stripe-webhook.js';
 
 const SECRET = 'whsec_test_secret_for_unit_tests';
@@ -99,6 +101,52 @@ describe('firma y tipos', () => {
   });
 });
 
+describe('destino de pagos (PIC-166, eventos snapshot)', () => {
+  const PAYMENTS_SECRET = 'whsec_test_payments_secret';
+  const snapshot = (type, object, id = 'evt_p1') => JSON.stringify({ id, object: 'event', type, livemode: false, created: 1765281600, data: { object } });
+  const signPayments = payload => sign(payload, PAYMENTS_SECRET);
+  function paymentsHandler(onPaymentEvent) {
+    const seen = [];
+    const handle = createPaymentsWebhookHandler({
+      stripe, webhookSecret: PAYMENTS_SECRET, logger: quiet,
+      onPaymentEvent: async event => { seen.push(event.type); return onPaymentEvent?.(event); },
+    });
+    return { handle, seen };
+  }
+
+  test('los siete tipos de pago se procesan con el evento verificado; otros tipos 200 sin procesar', async () => {
+    const { handle, seen } = paymentsHandler();
+    const types = [
+      'checkout.session.completed', 'checkout.session.expired', 'payment_intent.amount_capturable_updated',
+      'payment_intent.canceled', 'payment_intent.payment_failed', 'charge.refunded', 'charge.dispute.created',
+    ];
+    for (const type of types) {
+      const payload = snapshot(type, { id: 'obj_1', metadata: { orderId: 'o1' } });
+      assert.equal((await handle({ rawBody: Buffer.from(payload), signature: signPayments(payload) })).status, 200, type);
+    }
+    const other = snapshot('payment_intent.created', { id: 'pi_1' });
+    assert.equal((await handle({ rawBody: Buffer.from(other), signature: signPayments(other) })).status, 200);
+    assert.deepEqual(seen, types);
+  });
+
+  test('firmado con el secreto de cuentas, alterado o sin firma: 400 sin procesar', async () => {
+    const { handle, seen } = paymentsHandler();
+    const payload = snapshot('checkout.session.completed', { id: 'cs_1' });
+    assert.equal((await handle({ rawBody: Buffer.from(payload), signature: sign(payload) })).status, 400);
+    assert.equal((await handle({ rawBody: Buffer.from(payload.replace('cs_1', 'cs_2')), signature: signPayments(payload) })).status, 400);
+    assert.equal((await handle({ rawBody: Buffer.from(payload), signature: undefined })).status, 400);
+    assert.equal(seen.length, 0);
+  });
+
+  test('fallo al procesar: 500 para que Stripe reintente (también con Stripe caído)', async () => {
+    const payload = snapshot('charge.dispute.created', { id: 'dp_1' });
+    for (const error of [new Error('mongo caído'), new DomainError('Pagos no disponibles.', 'SERVICE_UNAVAILABLE', { service: 'PAYMENTS' })]) {
+      const { handle } = paymentsHandler(async () => { throw error; });
+      assert.equal((await handle({ rawBody: Buffer.from(payload), signature: signPayments(payload) })).status, 500);
+    }
+  });
+});
+
 describe('listener HTTP', () => {
   const servers = [];
   after(() => Promise.all(servers.map(s => new Promise(resolve => s.close(resolve)))));
@@ -118,6 +166,24 @@ describe('listener HTTP', () => {
     assert.equal(res.status, 200);
     assert.ok(received.rawBody.equals(body));
     assert.equal(received.signature, 't=1,v1=abc');
+  });
+
+  test('una ruta por destino (cuentas y pagos); una ruta sin destino configurado: 404', async () => {
+    const hits = [];
+    const routes = {
+      [STRIPE_ACCOUNTS_WEBHOOK_PATH]: async () => { hits.push('accounts'); return { status: 200 }; },
+      [STRIPE_PAYMENTS_WEBHOOK_PATH]: async () => { hits.push('payments'); return { status: 202 }; },
+    };
+    const server = http.createServer(createWebhookRequestListener({ routes, logger: quiet }));
+    servers.push(server);
+    await new Promise(resolve => server.listen({ port: 0, host: '127.0.0.1' }, resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await fetch(`${base}${STRIPE_PAYMENTS_WEBHOOK_PATH}`, { method: 'POST', body: '{}' })).status, 202);
+    assert.equal((await fetch(`${base}${STRIPE_ACCOUNTS_WEBHOOK_PATH}`, { method: 'POST', body: '{}' })).status, 200);
+    assert.deepEqual(hits, ['payments', 'accounts']);
+
+    const onlyAccounts = await listen(async () => ({ status: 200 }));
+    assert.equal((await fetch(`${onlyAccounts}${STRIPE_PAYMENTS_WEBHOOK_PATH}`, { method: 'POST', body: '{}' })).status, 404);
   });
 
   test('otra ruta 404, otro método 405', async () => {

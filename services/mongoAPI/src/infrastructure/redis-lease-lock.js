@@ -7,9 +7,12 @@ const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_WAIT_MS = 5_000;
 
 /** Redis-backed lease lock; release is token-checked so an expired lease cannot release its successor. */
-export async function withRedisLeaseLock(redisClient, key, work, { ttlMs = DEFAULT_TTL_MS, waitMs = DEFAULT_WAIT_MS, service = 'USER_ACCESS' } = {}) {
+// `unavailableService`: el servicio que se reporta si Redis no está listo (por omisión SESSIONS;
+// los pagos y el carrito reportan el suyo).
+export async function withRedisLeaseLock(redisClient, key, work, { ttlMs = DEFAULT_TTL_MS, waitMs = DEFAULT_WAIT_MS, service = 'USER_ACCESS', unavailableService = 'SESSIONS' } = {}) {
   if (!redisClient.isReady) {
-    throw new DomainError('El servicio de sesiones no está disponible.', 'SERVICE_UNAVAILABLE', { service: 'SESSIONS' });
+    const message = unavailableService === 'SESSIONS' ? 'El servicio de sesiones no está disponible.' : 'El servicio no está disponible temporalmente.';
+    throw new DomainError(message, 'SERVICE_UNAVAILABLE', { service: unavailableService });
   }
   const token = randomUUID();
   const deadline = Date.now() + waitMs;

@@ -9,6 +9,7 @@ const LIVE_SECRET = 'sk_live_51AbcDEFghiJKL';
 const TEST_PUBLISHABLE = 'pk_test_51AbcDEFghiJKL';
 const LIVE_PUBLISHABLE = 'pk_live_51AbcDEFghiJKL';
 const WEBHOOK_SECRET = 'whsec_abcDEF123';
+const PAYMENTS_WEBHOOK_SECRET = 'whsec_payMENTS456';
 
 // Ningún error ni aviso repite el valor de una llave (ni un fragmento largo de él).
 function assertNoKeyMaterial(config, ...values) {
@@ -31,12 +32,14 @@ describe('resolvePaymentsConfig', () => {
   test('llave de prueba con publicable y secreto de firma del mismo modo: todo disponible', () => {
     const config = resolvePaymentsConfig({
       SECRET_STRIPE_KEY: ` ${TEST_SECRET} `, PUBLISHABLE_STRIPE_KEY: TEST_PUBLISHABLE, STRIPE_ACCOUNTS_WEBHOOK_SECRET: WEBHOOK_SECRET, PORT_WEBHOOKS: '4102',
+      STRIPE_PAYMENTS_WEBHOOK_SECRET: PAYMENTS_WEBHOOK_SECRET,
     });
     assert.equal(config.configured, true);
     assert.equal(config.secretKey, TEST_SECRET);
     assert.equal(config.livemode, false);
     assert.equal(config.publishableKey, TEST_PUBLISHABLE);
     assert.equal(config.webhookSecret, WEBHOOK_SECRET);
+    assert.equal(config.paymentsWebhookSecret, PAYMENTS_WEBHOOK_SECRET);
     assert.equal(config.webhookPort, 4102);
     assert.deepEqual([config.errors, config.warnings], [[], []]);
   });
@@ -106,6 +109,19 @@ describe('resolvePaymentsConfig', () => {
     assert.equal(malformed.webhookSecret, null);
     assert.equal(malformed.errors.length, 1);
     assertNoKeyMaterial(malformed, 'sk_test_51AbcDEFghiJKL');
+  });
+
+  test('secreto de firma de pagos (PIC-166) ausente o mal formado: sin la ruta de pagos, sin tocar la de cuentas', () => {
+    const base = { SECRET_STRIPE_KEY: TEST_SECRET, PUBLISHABLE_STRIPE_KEY: TEST_PUBLISHABLE, STRIPE_ACCOUNTS_WEBHOOK_SECRET: WEBHOOK_SECRET };
+    const missing = resolvePaymentsConfig(base);
+    assert.equal(missing.paymentsWebhookSecret, null);
+    assert.equal(missing.webhookSecret, WEBHOOK_SECRET);
+    assert.ok(missing.warnings.some(w => /STRIPE_PAYMENTS_WEBHOOK_SECRET/.test(w)));
+    const malformed = resolvePaymentsConfig({ ...base, STRIPE_PAYMENTS_WEBHOOK_SECRET: 'pk_test_51AbcDEFghiJKL' });
+    assert.equal(malformed.paymentsWebhookSecret, null);
+    assert.equal(malformed.errors.length, 1);
+    assertNoKeyMaterial(malformed, 'pk_test_51AbcDEFghiJKL');
+    assert.equal(resolvePaymentsConfig({ ...base, STRIPE_PAYMENTS_WEBHOOK_SECRET: PAYMENTS_WEBHOOK_SECRET }).paymentsWebhookSecret, PAYMENTS_WEBHOOK_SECRET);
   });
 
   test('PORT_WEBHOOKS inválido usa el de omisión', () => {

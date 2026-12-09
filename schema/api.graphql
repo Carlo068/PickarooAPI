@@ -171,6 +171,14 @@ input BranchAddressInput {
 }
 
 """
+Cómo paga con tarjeta: página de pago de Stripe (web, Order.checkoutUrl) o PaymentSheet (Android, createOrderPaymentSheet).
+"""
+enum CardPaymentFlow {
+  HOSTED_CHECKOUT
+  PAYMENT_SHEET
+}
+
+"""
 El precio no se guarda en el carrito: se calcula al leerlo contra el catálogo actual. Un carrito es de una sola sucursal.
 """
 type Cart {
@@ -261,6 +269,14 @@ input CheckoutCartInput {
   idempotencyKey: String
   quoteId: ID
   pickupSlotStart: DateTime
+
+  """
+  CARD: la orden nace REQUIRES_PAYMENT y, cuando se autoriza la tarjeta, sus artículos salen del carrito (lo agregado después se queda). Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS). Repetir la compra (misma idempotencyKey) de una orden con tarjeta que ya no se puede pagar: ORDER_NOT_AWAITING_PAYMENT; reintentar con otra idempotencyKey.
+  """
+  paymentMethod: PaymentMethod = CASH
+
+  """Solo con CARD."""
+  cardFlow: CardPaymentFlow = HOSTED_CHECKOUT
 }
 
 enum CollectionRule {
@@ -351,6 +367,14 @@ input CreateOrderInput {
   """
   quoteId: ID
   pickupSlotStart: DateTime
+
+  """
+  CARD: la orden nace REQUIRES_PAYMENT y se paga en línea. Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS). Repetir la compra (misma idempotencyKey) de una orden con tarjeta que ya no se puede pagar (abandonada, cancelada o fuera de plazo): ORDER_NOT_AWAITING_PAYMENT; reintentar con otra idempotencyKey.
+  """
+  paymentMethod: PaymentMethod = CASH
+
+  """Solo con CARD."""
+  cardFlow: CardPaymentFlow = HOSTED_CHECKOUT
 }
 
 input CreateUserInput {
@@ -764,13 +788,26 @@ type Mutation {
   setCartItemQuantity(productId: ID, packageId: ID, quantity: Int!): Cart!
   removeFromCart(productId: ID, packageId: ID): Cart!
   clearCart: Boolean!
+
+  """
+  Compra el carrito. Con paymentMethod CARD y HOSTED_CHECKOUT devuelve la orden con checkoutUrl (página de pago de Stripe, 31 min); los artículos de la orden salen del carrito al autorizarse la tarjeta.
+  """
   checkoutCart(input: CheckoutCartInput!): Order!
 
   """
-  Pasos de reparto de una orden DELIVERY (READY → IN_DELIVERY → DELIVERED, sin saltarse IN_DELIVERY): su repartidor asignado o ADMIN; sin repartidor nadie la saca a reparto (FORBIDDEN NOT_ASSIGNED_DRIVER / NO_DRIVER_ASSIGNED).
+  Pasos de reparto de una orden DELIVERY (READY → IN_DELIVERY → DELIVERED, sin saltarse IN_DELIVERY): su repartidor asignado o ADMIN; sin repartidor nadie la saca a reparto (FORBIDDEN NOT_ASSIGNED_DRIVER / NO_DRIVER_ASSIGNED). Con tarjeta: confirmar (PENDING → CONFIRMED) cobra la retención; si Stripe no cobra, no se confirma (PAYMENT_NOT_AUTHORIZED, PAYMENT_CAPTURE_FAILED, SERVICE_UNAVAILABLE PAYMENTS). Cancelar libera la retención o reembolsa (PAYMENT_REFUND_FAILED).
   """
   updateOrderStatus(id: ID!, status: OrderStatus!): Order!
+
+  """
+  Con tarjeta: antes de cobrar libera la retención; después reembolsa (con reversa de la transferencia a la sucursal).
+  """
   cancelOrder(id: ID!): Order!
+
+  """
+  Android (PaymentSheet): PaymentIntent de una orden con tarjeta y cardFlow PAYMENT_SHEET que sigue sin pagar y en plazo; repetirla devuelve el mismo. Solo el cliente de la orden. Errores: NOT_FOUND (ORDER), FORBIDDEN (NOT_RESOURCE_OWNER), ORDER_NOT_AWAITING_PAYMENT, SERVICE_UNAVAILABLE (PAYMENTS).
+  """
+  createOrderPaymentSheet(orderId: ID!): OrderPaymentSheet!
 
   """
   El repartidor toma una orden DELIVERY en READY sin repartidor de su sucursal (orders:deliver), que no sea suya (OWN_ORDER). Atómico: si otro la tomó, ORDER_NOT_AVAILABLE; si ya lleva otra, ALREADY_DELIVERING.
@@ -868,6 +905,20 @@ type Order {
   deliveryFee: Float!
   total: Float!
   notes: String
+
+  """CASH en las órdenes anteriores al pago con tarjeta."""
+  paymentMethod: PaymentMethod!
+  paymentStatus: PaymentStatus!
+
+  """
+  Hasta cuándo se puede pagar con tarjeta; solo mientras paymentStatus es REQUIRES_PAYMENT. Después la orden se cancela sola.
+  """
+  paymentExpiresAt: DateTime
+
+  """
+  Página de pago de Stripe (HOSTED_CHECKOUT): solo para el cliente de la orden, mientras puede pagar; null en otro caso.
+  """
+  checkoutUrl: String
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -931,6 +982,20 @@ type OrderNotification {
 type OrderNotificationPage {
   items: [OrderNotification!]!
   nextCursor: String
+}
+
+"""
+Datos para abrir PaymentSheet (Android). Sin Customer ni llave efímera: no se guardan tarjetas.
+"""
+type OrderPaymentSheet {
+  """
+  client_secret del PaymentIntent; no se guarda ni se registra en el cliente.
+  """
+  clientSecret: String!
+  publishableKey: String!
+
+  """Hasta cuándo se puede pagar; después la orden se cancela sola."""
+  expiresAt: DateTime!
 }
 
 """Previsualización de precios de un carrito antes de confirmar la orden."""
@@ -1068,6 +1133,28 @@ enum PaymentCapabilityStatus {
 type PaymentDashboardLink {
   url: String!
   expiresAt: DateTime!
+}
+
+"""
+Cómo paga el cliente: en efectivo al recibir (CASH) o con tarjeta en línea (CARD).
+"""
+enum PaymentMethod {
+  CASH
+  CARD
+}
+
+"""
+Estado del pago de la orden. NOT_REQUIRED: efectivo. REQUIRES_PAYMENT: tarjeta sin autorizar (la orden solo la ve su cliente). AUTHORIZED: retención hecha (la sucursal ya la ve). CAPTURED: cobrada al confirmar. CANCELED: retención liberada. ABANDONED: nunca se autorizó (se acabó el tiempo o se canceló antes de pagar). REFUNDED: reembolsada. DISPUTED: el cliente abrió una disputa.
+"""
+enum PaymentStatus {
+  NOT_REQUIRED
+  REQUIRES_PAYMENT
+  AUTHORIZED
+  CAPTURED
+  CANCELED
+  ABANDONED
+  REFUNDED
+  DISPUTED
 }
 
 """FISICA: persona física (RFC de 13). MORAL: persona moral (RFC de 12)."""
@@ -1517,6 +1604,11 @@ type Store {
 
   """Categorías con al menos un producto activo en esta sucursal."""
   categories: [Category!]!
+
+  """
+  La sucursal tiene su cuenta de pagos lista para cobrar con tarjeta (aun así la compra puede responder CARD_PAYMENTS_UNAVAILABLE, p. ej. OWNER_CHANGED o BELOW_MINIMUM).
+  """
+  acceptsCardPayments: Boolean!
 }
 
 type StoreApplication {

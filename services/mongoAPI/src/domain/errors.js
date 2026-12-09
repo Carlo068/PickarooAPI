@@ -202,6 +202,19 @@ export const ERROR_CODES = {
   PAYMENT_ACCOUNT_REQUIRED: { description: 'La sucursal aún no tiene cuenta de pagos conectada; primero hay que iniciar el onboarding (createStorePaymentOnboardingSession).', fields: [] },
   PAYMENT_ACCOUNT_OWNER_CHANGED: { description: 'La cuenta de pagos de la sucursal la abrió otro propietario (la sucursal cambió de dueño); el propietario actual no puede continuar su onboarding ni abrir su panel. Todavía no hay herramienta para reiniciarla (intervención manual).', fields: [] },
 
+  // ---------- Pago de órdenes con tarjeta (PIC-166) ----------
+  CARD_PAYMENTS_UNAVAILABLE: {
+    description: 'La sucursal `storeId` no acepta tarjeta para esta compra; se puede pagar en efectivo. `reason`: ACCOUNT_NOT_READY (sin cuenta de pagos lista: sin cuenta, transferencias no activas o cerrada), OWNER_CHANGED (la cuenta la abrió un propietario anterior) o BELOW_MINIMUM (el total es menor que `minimumAmount` pesos, el mínimo de Stripe). No se apartó stock ni turno.',
+    fields: ['storeId', 'reason', 'minimumAmount?'],
+  },
+  ORDER_NOT_AWAITING_PAYMENT: { description: 'La orden `orderId` no espera un pago con PaymentSheet: es en efectivo, usa la página de pago web, ya se pagó o se acabó el tiempo para pagar (`paymentStatus`).', fields: ['orderId', 'paymentStatus'] },
+  PAYMENT_NOT_AUTHORIZED: { description: 'La orden `orderId` con tarjeta no tiene la retención autorizada (`paymentStatus`), así que no se puede confirmar.', fields: ['orderId', 'paymentStatus'] },
+  PAYMENT_CAPTURE_FAILED: {
+    description: 'Stripe rechazó el cobro de la tarjeta al confirmar la orden `orderId`; la orden no se confirmó. `reason`: AUTHORIZATION_EXPIRED (la retención venció o se canceló: la orden se canceló y se repuso el stock) o DECLINED (otro rechazo).',
+    fields: ['orderId', 'reason'],
+  },
+  PAYMENT_REFUND_FAILED: { description: 'Stripe rechazó el reembolso de la orden `orderId` cobrada; la orden no se canceló. Hay que revisarlo en el Dashboard de Stripe.', fields: ['orderId'] },
+
   // ---------- Generados por Apollo Server ----------
   INTERNAL_SERVER_ERROR: { description: 'Error inesperado del servidor (no es una regla de negocio).', fields: [], source: 'apollo' },
   BAD_USER_INPUT: { description: 'Una variable o argumento no tiene un valor válido para su tipo (p. ej. un DateTime mal formado).', fields: [], source: 'apollo' },

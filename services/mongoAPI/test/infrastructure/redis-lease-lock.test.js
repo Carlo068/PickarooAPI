@@ -51,3 +51,15 @@ test('different accounts do not block each other', async () => {
   assert.equal(maximum, 2);
   assert.equal(redis.leases.size, 0);
 });
+
+test('Redis not ready: SERVICE_UNAVAILABLE reports SESSIONS by default and the caller service when given (PIC-166 payments)', async () => {
+  const redis = { ...redisFixture(), isReady: false };
+  let ran = false;
+  const work = async () => { ran = true; };
+  await assert.rejects(withRedisLeaseLock(redis, 'k', work), err => err.extensions.code === 'SERVICE_UNAVAILABLE' && err.extensions.service === 'SESSIONS');
+  await assert.rejects(
+    withRedisLeaseLock(redis, 'payments:order:1', work, { service: 'PAYMENTS', unavailableService: 'PAYMENTS' }),
+    err => err.extensions.code === 'SERVICE_UNAVAILABLE' && err.extensions.service === 'PAYMENTS',
+  );
+  assert.equal(ran, false);
+});

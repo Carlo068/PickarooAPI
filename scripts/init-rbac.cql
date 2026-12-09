@@ -110,7 +110,7 @@ MATCH (r:Role {name: 'ADMIN'}), (p:Permission {name: 'store_applications:review'
 // Los roles superiores llegan por transitividad de [:INHERITS*0..].
 // /reparto/entregas lleva además ADMIN, que no hereda de DELIVERY.
 // ------------------------------------------------------------
-MATCH (stale:Route) WHERE NOT stale.path IN ['/catalogo', '/carrito', '/mis-pedidos', '/mis-listas', '/sucursal/pedidos', '/sucursal/inventario', '/sucursal/sucursales', '/sucursal/personal', '/reparto/entregas', '/admin/catalogo', '/admin/reportes', '/admin/sucursales', '/admin/usuarios', '/admin/auditoria', '/admin/solicitudes'] DETACH DELETE stale;
+MATCH (stale:Route) WHERE NOT stale.path IN ['/catalogo', '/carrito', '/mis-pedidos', '/mis-listas', '/sucursal/pedidos', '/sucursal/inventario', '/sucursal/sucursales', '/sucursal/personal', '/sucursal/pagos', '/reparto/entregas', '/admin/catalogo', '/admin/reportes', '/admin/sucursales', '/admin/usuarios', '/admin/auditoria', '/admin/solicitudes'] DETACH DELETE stale;
 MATCH (:Role)-[old:CAN_ACCESS]->(:Route) DELETE old;
 MERGE (:Route {path: '/catalogo'});
 MERGE (:Route {path: '/carrito'});
@@ -120,6 +120,7 @@ MERGE (:Route {path: '/sucursal/pedidos'});
 MERGE (:Route {path: '/sucursal/inventario'});
 MERGE (:Route {path: '/sucursal/sucursales'});
 MERGE (:Route {path: '/sucursal/personal'});
+MERGE (:Route {path: '/sucursal/pagos'});
 MERGE (:Route {path: '/reparto/entregas'});
 MERGE (:Route {path: '/admin/catalogo'});
 MERGE (:Route {path: '/admin/reportes'});
@@ -135,6 +136,7 @@ MATCH (r:Role {name: 'STAFF'}), (rt:Route {path: '/sucursal/pedidos'}) MERGE (r)
 MATCH (r:Role {name: 'STAFF'}), (rt:Route {path: '/sucursal/inventario'}) MERGE (r)-[:CAN_ACCESS]->(rt);
 MATCH (r:Role {name: 'OWNER'}), (rt:Route {path: '/sucursal/sucursales'}) MERGE (r)-[:CAN_ACCESS]->(rt);
 MATCH (r:Role {name: 'OWNER'}), (rt:Route {path: '/sucursal/personal'}) MERGE (r)-[:CAN_ACCESS]->(rt);
+MATCH (r:Role {name: 'OWNER'}), (rt:Route {path: '/sucursal/pagos'}) MERGE (r)-[:CAN_ACCESS]->(rt);
 MATCH (r:Role {name: 'DELIVERY'}), (rt:Route {path: '/reparto/entregas'}) MERGE (r)-[:CAN_ACCESS]->(rt);
 MATCH (r:Role {name: 'ADMIN'}), (rt:Route {path: '/reparto/entregas'}) MERGE (r)-[:CAN_ACCESS]->(rt);
 MATCH (r:Role {name: 'MANAGER'}), (rt:Route {path: '/admin/catalogo'}) MERGE (r)-[:CAN_ACCESS]->(rt);
@@ -151,7 +153,7 @@ MATCH (r:Role {name: 'ADMIN'}), (rt:Route {path: '/admin/solicitudes'}) MERGE (r
 // ------------------------------------------------------------
 MATCH (:Role)-[old:CAN_VIEW_MENU]->(:MenuNode) DELETE old;
 MATCH (:MenuNode)-[old:HAS_CHILD|NAVIGATES_TO]->() DELETE old;
-MATCH (stale:MenuNode) WHERE NOT stale.id IN ['tienda', 'catalogo', 'carrito', 'mis-pedidos', 'mis-listas', 'sucursal', 'pedidos-sucursal', 'inventario', 'sucursales-owner', 'personal', 'reparto', 'entregas', 'administracion', 'productos', 'reportes', 'sucursales', 'usuarios', 'auditoria', 'solicitudes-tiendas'] DETACH DELETE stale;
+MATCH (stale:MenuNode) WHERE NOT stale.id IN ['tienda', 'catalogo', 'carrito', 'mis-pedidos', 'mis-listas', 'sucursal', 'pedidos-sucursal', 'inventario', 'sucursales-owner', 'personal', 'pagos', 'reparto', 'entregas', 'administracion', 'productos', 'reportes', 'sucursales', 'usuarios', 'auditoria', 'solicitudes-tiendas'] DETACH DELETE stale;
 MERGE (m:MenuNode {id: 'tienda'}) SET m.title = 'Tienda', m.order = 1;
 MERGE (m:MenuNode {id: 'catalogo'}) SET m.title = 'Catálogo', m.order = 1;
 MERGE (m:MenuNode {id: 'carrito'}) SET m.title = 'Mi carrito', m.order = 2;
@@ -162,6 +164,7 @@ MERGE (m:MenuNode {id: 'pedidos-sucursal'}) SET m.title = 'Pedidos de la sucursa
 MERGE (m:MenuNode {id: 'inventario'}) SET m.title = 'Inventario', m.order = 2;
 MERGE (m:MenuNode {id: 'sucursales-owner'}) SET m.title = 'Sucursales', m.order = 3;
 MERGE (m:MenuNode {id: 'personal'}) SET m.title = 'Mi personal', m.order = 4;
+MERGE (m:MenuNode {id: 'pagos'}) SET m.title = 'Pagos', m.order = 5;
 MERGE (m:MenuNode {id: 'reparto'}) SET m.title = 'Reparto', m.order = 3;
 MERGE (m:MenuNode {id: 'entregas'}) SET m.title = 'Entregas', m.order = 1;
 MERGE (m:MenuNode {id: 'administracion'}) SET m.title = 'Administración', m.order = 4;
@@ -179,6 +182,7 @@ MATCH (parent:MenuNode {id: 'sucursal'}), (child:MenuNode {id: 'pedidos-sucursal
 MATCH (parent:MenuNode {id: 'sucursal'}), (child:MenuNode {id: 'inventario'}) MERGE (parent)-[:HAS_CHILD]->(child);
 MATCH (parent:MenuNode {id: 'sucursal'}), (child:MenuNode {id: 'sucursales-owner'}) MERGE (parent)-[:HAS_CHILD]->(child);
 MATCH (parent:MenuNode {id: 'sucursal'}), (child:MenuNode {id: 'personal'}) MERGE (parent)-[:HAS_CHILD]->(child);
+MATCH (parent:MenuNode {id: 'sucursal'}), (child:MenuNode {id: 'pagos'}) MERGE (parent)-[:HAS_CHILD]->(child);
 MATCH (parent:MenuNode {id: 'reparto'}), (child:MenuNode {id: 'entregas'}) MERGE (parent)-[:HAS_CHILD]->(child);
 MATCH (parent:MenuNode {id: 'administracion'}), (child:MenuNode {id: 'productos'}) MERGE (parent)-[:HAS_CHILD]->(child);
 MATCH (parent:MenuNode {id: 'administracion'}), (child:MenuNode {id: 'reportes'}) MERGE (parent)-[:HAS_CHILD]->(child);
@@ -194,6 +198,7 @@ MATCH (m:MenuNode {id: 'pedidos-sucursal'}), (rt:Route {path: '/sucursal/pedidos
 MATCH (m:MenuNode {id: 'inventario'}), (rt:Route {path: '/sucursal/inventario'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
 MATCH (m:MenuNode {id: 'sucursales-owner'}), (rt:Route {path: '/sucursal/sucursales'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
 MATCH (m:MenuNode {id: 'personal'}), (rt:Route {path: '/sucursal/personal'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
+MATCH (m:MenuNode {id: 'pagos'}), (rt:Route {path: '/sucursal/pagos'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
 MATCH (m:MenuNode {id: 'entregas'}), (rt:Route {path: '/reparto/entregas'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
 MATCH (m:MenuNode {id: 'productos'}), (rt:Route {path: '/admin/catalogo'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
 MATCH (m:MenuNode {id: 'reportes'}), (rt:Route {path: '/admin/reportes'}) MERGE (m)-[:NAVIGATES_TO]->(rt);
@@ -211,6 +216,7 @@ MATCH (r:Role {name: 'STAFF'}), (m:MenuNode {id: 'pedidos-sucursal'}) MERGE (r)-
 MATCH (r:Role {name: 'STAFF'}), (m:MenuNode {id: 'inventario'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
 MATCH (r:Role {name: 'OWNER'}), (m:MenuNode {id: 'sucursales-owner'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
 MATCH (r:Role {name: 'OWNER'}), (m:MenuNode {id: 'personal'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
+MATCH (r:Role {name: 'OWNER'}), (m:MenuNode {id: 'pagos'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
 MATCH (r:Role {name: 'DELIVERY'}), (m:MenuNode {id: 'reparto'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
 MATCH (r:Role {name: 'ADMIN'}), (m:MenuNode {id: 'reparto'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
 MATCH (r:Role {name: 'DELIVERY'}), (m:MenuNode {id: 'entregas'}) MERGE (r)-[:CAN_VIEW_MENU]->(m);
