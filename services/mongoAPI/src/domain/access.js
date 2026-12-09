@@ -182,6 +182,11 @@ export function reportStoreScope(access, storeId) {
 
 const isOwner = (access, order) => access?.id != null && String(access.id) === String(order.userId);
 
+// Orden con tarjeta que nunca se autorizó (PIC-166): solo la ve y la mueve su cliente; para la
+// sucursal, el repartidor y ADMIN no existe (ni en listas ni por id).
+export const HIDDEN_PAYMENT_STATUSES = Object.freeze(['REQUIRES_PAYMENT', 'ABANDONED']);
+export const isHiddenFromStore = order => HIDDEN_PAYMENT_STATUSES.includes(order?.paymentStatus);
+
 // Permiso que exige mover una orden al estado `to`.
 export function requiredOrderPermission(order, to) {
   if (to === 'IN_DELIVERY') return P.ORDERS_DELIVER;
@@ -224,6 +229,7 @@ const isStoreCrew = (access, storeId) =>
 // repartidor anterior a esta regla. El resto del personal de la sucursal recibe
 // NOT_ASSIGNED_DRIVER (o NO_DRIVER_ASSIGNED); quien no es de la sucursal no se entera.
 export function orderStatusDenial(access, order, to) {
+  if (isHiddenFromStore(order) && !isOwner(access, order)) return { reason: 'ORDER_STATUS_CHANGE_DENIED', status: to };
   // The customer may cancel only before the store accepts the order. The owner
   // check must not bypass the status rule or staff permissions on later states.
   if (to === 'CANCELLED' && isOwner(access, order) && order.status === 'PENDING') return null;
@@ -276,7 +282,9 @@ export function reportLocationDenial(access, order) {
 // repartidor, de la sucursal que sea), el personal de mostrador de la sucursal,
 // ADMIN, y el resto de repartidores de la sucursal solo mientras está libre para aceptarla.
 export function canViewOrder(access, order) {
-  if (isOwner(access, order) || isActingDriver(access, order)) return true;
+  if (isOwner(access, order)) return true;
+  if (isHiddenFromStore(order)) return false;
+  if (isActingDriver(access, order)) return true;
   if (!inStoreScope(access, order.storeId)) return false;
   if (hasPermission(access, P.ORDERS_PREPARE)) return true;
   return hasPermission(access, P.ORDERS_DELIVER) && isOpenDelivery(order);

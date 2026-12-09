@@ -1,5 +1,5 @@
 // Colección en memoria con la parte de la API de Mongoose que usan la revisión y el alta de
-// tiendas (PIC-146) y las invitaciones (PIC-149): rutas con punto, $in, $ne, $lt, $gt, $exists, $regex, $or; $set, $unset,
+// tiendas (PIC-146) y las invitaciones (PIC-149): rutas con punto, $in, $ne, $lt, $gt, $lte, $gte, $exists, $regex, $or; $set, $unset,
 // $inc, $push; find con sort, skip y limit; create con arreglo e índices únicos (E11000); deleteMany.
 // Las proyecciones y la sesión se ignoran. `failNext(method)` hace fallar la siguiente llamada.
 
@@ -35,6 +35,8 @@ function matchesValue(actual, expected) {
         case '$ne': return !same(actual ?? null, v);
         case '$lt': return actual != null && comparable(actual) < comparable(v);
         case '$gt': return actual != null && comparable(actual) > comparable(v);
+        case '$lte': return actual != null && comparable(actual) <= comparable(v);
+        case '$gte': return actual != null && comparable(actual) >= comparable(v);
         case '$exists': return (actual !== undefined) === v;
         case '$regex': return typeof actual === 'string' && new RegExp(v, expected.$options ?? '').test(actual);
         case '$options': return true;

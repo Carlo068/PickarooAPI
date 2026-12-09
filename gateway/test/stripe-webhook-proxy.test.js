@@ -5,7 +5,9 @@ import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
-import { STRIPE_ACCOUNTS_WEBHOOK_PATH, MAX_WEBHOOK_BODY, webhookTargetUrl, createStripeWebhookProxy } from '../stripe-webhook-proxy.js';
+import {
+  STRIPE_ACCOUNTS_WEBHOOK_PATH, STRIPE_PAYMENTS_WEBHOOK_PATH, STRIPE_WEBHOOK_PATHS, MAX_WEBHOOK_BODY, webhookTargetUrl, createStripeWebhookProxy,
+} from '../stripe-webhook-proxy.js';
 
 const quiet = { warn: () => {}, error: () => {}, log: () => {} };
 const servers = [];
@@ -31,6 +33,12 @@ describe('webhookTargetUrl', () => {
     assert.equal(webhookTargetUrl({}), 'http://127.0.0.1:4002/webhooks/stripe/accounts');
     assert.equal(webhookTargetUrl({ PORT_WEBHOOKS: '5002' }), 'http://127.0.0.1:5002/webhooks/stripe/accounts');
     assert.equal(webhookTargetUrl({ WEBHOOKS_MONGO_URL: ' http://api.internal:9000/ ', PORT_WEBHOOKS: '5002' }), 'http://api.internal:9000/webhooks/stripe/accounts');
+  });
+
+  test('pagos (PIC-166): la misma base con la ruta de pagos; el gateway publica las dos rutas', () => {
+    assert.equal(webhookTargetUrl({}, STRIPE_PAYMENTS_WEBHOOK_PATH), 'http://127.0.0.1:4002/webhooks/stripe/payments');
+    assert.equal(webhookTargetUrl({ WEBHOOKS_MONGO_URL: 'http://api.internal:9000' }, STRIPE_PAYMENTS_WEBHOOK_PATH), 'http://api.internal:9000/webhooks/stripe/payments');
+    assert.deepEqual([...STRIPE_WEBHOOK_PATHS], ['/webhooks/stripe/accounts', '/webhooks/stripe/payments']);
   });
 });
 

@@ -397,7 +397,7 @@ Eventos (sin correo, nombre ni token): `STORE_INVITATION_ACCEPTED` (`SECURITY`; 
 
 ### Pagos con Stripe Connect: cuenta de cada sucursal (PIC-165)
 
-Cada sucursal cobra con su propia **cuenta conectada** de Stripe (Accounts v2). La plataforma cobra con cargos de destino (PIC-166, aún no existe: hoy nada cobra dinero), así que la cuenta solo **recibe transferencias** (configuración `recipient`, capacidad `stripe_balance.stripe_transfers`) y Pickaroo paga las comisiones y asume las pérdidas (`fees_collector` y `losses_collector` = `application`). Panel `express`, país `mx`, moneda `mxn`; sin configuración `merchant`, sin `card_payments` y nunca el `type` de las cuentas v1. La versión de la API la fija el SDK (`stripe` 23.x, `2026-11-18.endive`).
+Cada sucursal cobra con su propia **cuenta conectada** de Stripe (Accounts v2). La plataforma cobra con cargos de destino (PIC-166, sección siguiente), así que la cuenta solo **recibe transferencias** (configuración `recipient`, capacidad `stripe_balance.stripe_transfers`) y Pickaroo paga las comisiones y asume las pérdidas (`fees_collector` y `losses_collector` = `application`). Panel `express`, país `mx`, moneda `mxn`; sin configuración `merchant`, sin `card_payments` y nunca el `type` de las cuentas v1. La versión de la API la fija el SDK (`stripe` 23.x, `2026-11-18.endive`).
 
 | Operación | Quién | Qué hace |
 |---|---|---|
@@ -427,6 +427,52 @@ Cada sucursal cobra con su propia **cuenta conectada** de Stripe (Accounts v2). 
 2. Crear un destino de eventos (*Workbench → Event destinations*) con alcance **"Your account"**, formato de evento **thin**, tipo webhook y URL `https://<api>/webhooks/stripe/accounts` (la URL pública del Gateway).
 3. Suscribir: `v2.core.account[requirements].updated`, `v2.core.account[configuration.recipient].capability_status_updated`, `v2.core.account[configuration.recipient].updated`, `v2.core.account.updated` y `v2.core.account.closed`.
 4. Copiar su secreto de firma a `STRIPE_ACCOUNTS_WEBHOOK_SECRET`. En local, la CLI de Stripe puede reenviar los eventos thin a `localhost:4000/webhooks/stripe/accounts`; usa entonces el secreto que imprime la CLI.
+
+### Pagos con tarjeta de las órdenes (PIC-166)
+
+El cliente elige `paymentMethod` en `createOrder` / `checkoutCart`: `CASH` (por omisión, en efectivo al recibir, como siempre) o `CARD`. Con tarjeta la plataforma cobra un **cargo de destino** (`transfer_data.destination` = la cuenta conectada de la sucursal) en **MXN**, **sin** `application_fee_amount` (la comisión sale de la herramienta de precios de la plataforma), **sin** `on_behalf_of` (plataforma y sucursales en México), **sin** `payment_method_types` (métodos dinámicos del Dashboard), sin meses sin intereses (`installments.enabled: false`) y con **retención** (`capture_method: manual`): se autoriza al comprar y se cobra cuando la sucursal confirma. El id de la orden va en `metadata` (`orderId`, `orderNumber`, `storeId`) y cada llamada que mueve dinero lleva una llave de idempotencia por orden y operación (`order-<id>-<op>`). Los pesos se convierten a centavos en un solo lugar (`toCentavos`, `domain/order-payment.js`). Los ids de Stripe nunca salen de la API.
+
+**Al comprar con `CARD`** (antes de apartar nada): el total debe ser al menos 10 MXN (mínimo de Stripe) y la sucursal debe tener su cuenta lista (`cardPaymentsEnabled`) y abierta por su **propietario actual**; si no, `CARD_PAYMENTS_UNAVAILABLE` con `reason` `BELOW_MINIMUM` (con `minimumAmount`), `ACCOUNT_NOT_READY` u `OWNER_CHANGED`. Sin Stripe configurado: `SERVICE_UNAVAILABLE` (`PAYMENTS`). La orden nace `PENDING` con `paymentStatus: REQUIRES_PAYMENT`, **aparta stock y turno** y tiene 31 minutos para pagarse (`paymentExpiresAt`). Mientras no se autorice (y si se abandona) **solo la ve su cliente**: no aparece en las colas ni en los reportes de la sucursal, ni a ADMIN, y nadie más que su cliente cambia su estado.
+
+| `cardFlow` | Cliente | Cómo paga |
+|---|---|---|
+| `HOSTED_CHECKOUT` (por omisión) | web | La respuesta trae `checkoutUrl`: página de pago de Stripe (Checkout Session, `mode: payment`, vence con la orden). Regresa a `CUSTOMER_WEB_URL` + `/mis-pedidos/<id>?pago=completado&session_id=…` o `?pago=cancelado`. Si Stripe no crea la sesión, la orden se cancela (repone stock y turno) y responde `SERVICE_UNAVAILABLE`; repetir con la misma `idempotencyKey` reintenta la sesión. |
+| `PAYMENT_SHEET` | Android | Después de crear la orden, `createOrderPaymentSheet(orderId)` crea (una vez; repetirla devuelve el mismo) el PaymentIntent y devuelve `clientSecret`, `publishableKey` y `expiresAt` para PaymentSheet. Sin Customer ni llave efímera: no se guardan tarjetas. Solo el cliente de la orden (`FORBIDDEN` `NOT_RESOURCE_OWNER`); fuera de plazo, ya pagada o de otro flujo: `ORDER_NOT_AWAITING_PAYMENT`. |
+
+`checkoutCart` con tarjeta **no vacía el carrito** al crear la orden: se vacía una sola vez cuando la tarjeta se autoriza. `Store.acceptsCardPayments` dice si ofrecer tarjeta (cuenta lista; el cambio de propietario se revisa al comprar).
+
+**Estados de pago** (`Order.paymentStatus`; las órdenes anteriores leen `CASH` / `NOT_REQUIRED`):
+
+| Estado | Qué pasó | Cómo se llega |
+|---|---|---|
+| `NOT_REQUIRED` | Efectivo. | — |
+| `REQUIRES_PAYMENT` | Tarjeta sin autorizar; oculta a la sucursal. | Al crear la orden. |
+| `AUTHORIZED` | Retención hecha; la sucursal ya la ve. | Webhook (`checkout.session.completed`, `payment_intent.amount_capturable_updated`) o el barrido. |
+| `CAPTURED` | Cobrada. | La sucursal confirma (`PENDING → CONFIRMED`). |
+| `CANCELED` | Retención liberada. | Se canceló antes de confirmar, o la retención venció en Stripe (`payment_intent.canceled`: la orden se cancela). |
+| `ABANDONED` | Nunca se autorizó; la orden queda cancelada y oculta a la sucursal. | Venció el plazo (`checkout.session.expired`, el barrido) o el cliente canceló antes de pagar. Si paga tarde, esa retención se libera. |
+| `REFUNDED` | Reembolsada completa. | Cancelada después de cobrar, o reembolsada en el Dashboard (`charge.refunded`). |
+| `DISPUTED` | El cliente abrió una disputa. | `charge.dispute.created`. |
+
+**Cambios de estado de la orden con tarjeta** (bajo un lock de Redis por orden; primero el dinero, luego el estado):
+
+- **Confirmar** (`PENDING → CONFIRMED`) cobra la retención. Si no se cobra, la orden **no** se confirma: `PAYMENT_NOT_AUTHORIZED` (sin autorizar), `PAYMENT_CAPTURE_FAILED` con `reason` `AUTHORIZATION_EXPIRED` (la retención ya no existe: la orden se cancela sola) o `DECLINED`, o `SERVICE_UNAVAILABLE` (`PAYMENTS`) si Stripe no responde (reintentar).
+- **Cancelar** antes de cobrar libera la retención (cancela el PaymentIntent) o, sin pagar, vence la sesión. Después de cobrar, **reembolso total** con `reverse_transfer: true` (se recupera la transferencia a la sucursal) y `refund_application_fee: true`. Si Stripe rechaza el reembolso: `PAYMENT_REFUND_FAILED` y la orden no se cancela.
+- **Disputa:** la orden queda `DISPUTED` y se revierte de la transferencia a la sucursal lo disputado (o lo que quede sin revertir): la plataforma asume las pérdidas de las cuentas (`losses_collector: application`), así que Stripe no lo descuenta solo. El monto se guarda antes de llamar a Stripe, así que un reintento repite la misma reversa con la misma llave.
+- **Barrido:** cada 5 minutos (y al arrancar) mongoAPI concilia las órdenes `REQUIRES_PAYMENT` con más de 2 minutos de vencidas: si Stripe dice que se autorizaron, pasan a `AUTHORIZED`; si no, vence la sesión, cancela el PaymentIntent y la orden pasa a `CANCELLED` / `ABANDONED` (repone stock y turno). Las órdenes del otro modo de Stripe (prueba/producción) se abandonan por plazo sin llamar a Stripe.
+- **Bitácora:** `ORDER_PAYMENT_STATUS_CHANGED` (categoría ORDER, `from`, `to`, número y sucursal); `ORDER_CREATED` lleva `paymentMethod`. Las cancelaciones automáticas publican `ORDER_STATUS_CHANGED` con actor `STRIPE` / `SYSTEM`.
+
+**Webhook de pagos.** Segundo destino de eventos, con su propio secreto (`STRIPE_PAYMENTS_WEBHOOK_SECRET`): el Gateway publica `POST /webhooks/stripe/payments` y lo reenvía igual que el de cuentas al mismo receptor de mongoAPI (`127.0.0.1:PORT_WEBHOOKS`, ruta `/webhooks/stripe/payments`). Firma verificada con `stripe.webhooks.constructEvent` (eventos *snapshot*): firma inválida 400; tipo que no interesa, orden desconocida, de efectivo o de otro modo 200; fallo al procesar 500 (Stripe reintenta). Cada evento solo avisa: se releen la sesión y el PaymentIntent y se concilia la orden, así que duplicados y desorden no hacen daño. En el Dashboard de Stripe:
+
+1. Crear otro destino de eventos (*Workbench → Event destinations*) con alcance **"Your account"**, formato **snapshot**, tipo webhook, la misma versión de API que el SDK (`2026-11-18.endive`) y URL `https://<api>/webhooks/stripe/payments`.
+2. Suscribir: `checkout.session.completed`, `checkout.session.expired`, `payment_intent.amount_capturable_updated`, `payment_intent.canceled`, `payment_intent.payment_failed`, `charge.refunded` y `charge.dispute.created`.
+3. Copiar su secreto de firma a `STRIPE_PAYMENTS_WEBHOOK_SECRET` (Render y `.env`). En local: `stripe listen --events <la lista> --forward-to localhost:4000/webhooks/stripe/payments` y el secreto que imprime la CLI.
+4. Revisar en *Settings → Payment methods* que solo estén activos los métodos que se pueden retener (tarjeta); la retención manual ya excluye OXXO y transferencias.
+
+| Variable | Notas |
+|---|---|
+| `STRIPE_PAYMENTS_WEBHOOK_SECRET` | `whsec_…` del destino de eventos de pagos. Sin él (aviso al arrancar) las órdenes con tarjeta se concilian solo con el barrido y al confirmar o cancelar; mal formado cuenta como ausente (con un error en el registro). |
+| `CUSTOMER_WEB_URL` | Ya existente: base de las URL de regreso de la página de pago. |
 
 ### Autorización: roles en Neo4j (`domain/access.js`, `infrastructure/rbac-graph.js`)
 
@@ -730,6 +776,16 @@ Los campos de `extensions` están en camelCase y los marcados con `?` son opcion
 | `PAYMENT_ACCOUNT_REQUIRED` | La sucursal aún no tiene cuenta de pagos conectada; primero hay que iniciar el onboarding (`createStorePaymentOnboardingSession`). | — |
 | `PAYMENT_ACCOUNT_OWNER_CHANGED` | La cuenta de pagos la abrió otro propietario (la sucursal cambió de dueño); el actual no puede continuar su onboarding ni abrir su panel. Todavía no hay herramienta para reiniciarla (intervención manual). | — |
 
+**Pago de órdenes con tarjeta (PIC-166)**
+
+| Código | Significado | Campos de `extensions` |
+|---|---|---|
+| `CARD_PAYMENTS_UNAVAILABLE` | La sucursal no puede cobrar con tarjeta esta compra: `ACCOUNT_NOT_READY` (sin cuenta lista), `OWNER_CHANGED` (la cuenta la abrió el propietario anterior) o `BELOW_MINIMUM` (total menor a `minimumAmount` MXN). Ofrecer efectivo. | `storeId`, `reason`, `minimumAmount` (solo `BELOW_MINIMUM`) |
+| `ORDER_NOT_AWAITING_PAYMENT` | La orden no espera un pago con PaymentSheet: es en efectivo o de la página web, ya se autorizó o se venció su plazo. | `orderId`, `paymentStatus` |
+| `PAYMENT_NOT_AUTHORIZED` | No se puede confirmar: la tarjeta aún no se autoriza. | `orderId`, `paymentStatus` |
+| `PAYMENT_CAPTURE_FAILED` | Stripe no cobró al confirmar; la orden no se confirmó. `AUTHORIZATION_EXPIRED`: la retención venció y la orden se canceló. `DECLINED`: otro rechazo. | `orderId`, `reason` |
+| `PAYMENT_REFUND_FAILED` | Stripe rechazó el reembolso; la orden no se canceló. | `orderId` |
+
 **Generados por Apollo Server**
 
 | Código | Significado | Campos de `extensions` |
@@ -927,7 +983,7 @@ Al crear una orden de entrega, la ubicación se obtiene, en este orden, de una u
 
 ### Crear y conservar el historial
 
-`createOrder` verifica que el usuario exista y esté activo, obtiene la sucursal de los artículos, vuelve a calcular precios, **aparta el stock**, guarda el pedido con estado inicial `PENDING` y publica `ORDER_CREATED`. `checkoutCart` hace lo mismo con las partidas del carrito.
+`createOrder` verifica que el usuario exista y esté activo, obtiene la sucursal de los artículos, vuelve a calcular precios, **aparta el stock**, guarda el pedido con estado inicial `PENDING` y publica `ORDER_CREATED`. `checkoutCart` hace lo mismo con las partidas del carrito. Con `paymentMethod: CARD` la orden espera el pago con tarjeta (sección 2, "Pagos con tarjeta de las órdenes").
 
 La orden es un recibo inmutable. Cada partida guarda solo lo cobrado: referencia (`productId` o `packageId`), nombre, unidad, cantidad, precio de lista, porcentaje aplicado e importe. Si se compró un paquete, copia su contenido (`contents`). La orden guarda además `deliveryFee` y `total` (lo cobrado al cliente). El descuento en pesos de cada partida, el `subtotal` y el `discountTotal` **se derivan** de las partidas y GraphQL los calcula al consultarlos. La ubicación de entrega también se copia; editar luego la dirección del usuario no modifica el pedido.
 
@@ -1092,7 +1148,7 @@ mongoAPI **nunca** escribe en ScyllaDB: publica cada evento en la cola durable `
 | `SECURITY` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (con el motivo real), `LOGOUT`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `SESSION_REVOKED`, `ACCESS_DENIED` (operación y motivo), `RBAC_UNAVAILABLE`, `LOGIN_RATE_LIMITED` (`scope`), `TOKEN_REFRESHED` (`familyId`, `jti` nuevo), `REFRESH_FAILED` (con el motivo real), `REFRESH_REUSED` (`familyId`), `SESSIONS_REVOKED` (`logoutAllDevices`) |
 | `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED`; alta de tiendas (solo ids): `STORE_APPLICATION_SUBMITTED`, `STORE_APPLICATION_DOCUMENT_ACCESSED`, `STORE_APPLICATION_REVIEW_STARTED`, `STORE_APPLICATION_CHANGES_REQUESTED`, `STORE_APPLICATION_REJECTED`, `STORE_APPLICATION_APPROVED`, `STORE_PROVISIONED`; cuenta de pagos de la sucursal (solo ids y estados): `STORE_PAYMENT_ACCOUNT_CREATED`, `STORE_PAYMENT_CAPABILITY_CHANGED` |
 | `CATALOG` | `CATEGORY_CREATED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED` (cambios `{ from, to }`, p. ej. precio), `PRODUCT_ACTIVE_CHANGED`, `STOCK_SET`, `DISCOUNT_ADDED`, `DISCOUNT_REMOVED`, `PACKAGE_CREATED`, `PACKAGE_UPDATED`, `PACKAGE_ACTIVE_CHANGED` |
-| `ORDER` | `ORDER_CREATED`, `ORDER_STATUS_CHANGED` (`from → to` y quién), `ORDER_REJECTED` (`PRICE_CHANGED`, `QUOTE_*`, `CART_*`, `MIXED_STORES`, `STORE_MISMATCH`, stock insuficiente), `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` (objetivo la orden; `metadata.driverId` es el repartidor que la aceptó o al que se le quitó) |
+| `ORDER` | `ORDER_CREATED`, `ORDER_STATUS_CHANGED` (`from → to` y quién), `ORDER_PAYMENT_STATUS_CHANGED` (pago con tarjeta, `from → to`), `ORDER_REJECTED` (`PRICE_CHANGED`, `QUOTE_*`, `CART_*`, `MIXED_STORES`, `STORE_MISMATCH`, stock insuficiente), `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` (objetivo la orden; `metadata.driverId` es el repartidor que la aceptó o al que se le quitó) |
 
 Los eventos de productos, paquetes, descuentos y stock (`CATALOG`) y los de órdenes `ORDER_CREATED`, `ORDER_STATUS_CHANGED`, `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` llevan la sucursal en `metadata.storeId`. `CATEGORY_CREATED` no la lleva (las categorías son globales) y `ORDER_REJECTED` tampoco (la compra no llegó a tener sucursal).
 
@@ -1279,7 +1335,7 @@ NEO4J_PASSWORD=pickaroo123
 
 `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` sirven a las imágenes públicas del catálogo y a los documentos privados de las solicitudes de alta de tienda. Sin ellas mongoAPI arranca igual; la carga de documentos responde `SERVICE_UNAVAILABLE` (`service: STORE_APPLICATION_DOCUMENTS`).
 
-`SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET` y `PORT_WEBHOOKS` configuran los pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect"). Sin ellas mongoAPI arranca igual y las mutaciones de pagos responden `SERVICE_UNAVAILABLE` (`service: PAYMENTS`).
+`SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET`, `STRIPE_PAYMENTS_WEBHOOK_SECRET` y `PORT_WEBHOOKS` configuran los pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect"). Sin ellas mongoAPI arranca igual y las mutaciones de pagos responden `SERVICE_UNAVAILABLE` (`service: PAYMENTS`).
 
 Opcionales: `CACHE_TTL_PRODUCT` (120), `CACHE_TTL_USER` (3600), `DRIVER_LOCATION_TTL_SECONDS` (600; vida de la última ubicación del repartidor, entero de 1 a 86400: cualquier otro valor usa el de 600) y `CACHE_DEBUG=true`.
 
@@ -1314,7 +1370,7 @@ PORT_CAMPAMENTOS=4001
 PORT_AUDITORIA=4003
 ```
 
-`PORT_WEBHOOKS` (4002) es el puerto del receptor de webhooks de Stripe de mongoAPI: el Gateway le reenvía `POST /webhooks/stripe/accounts` (o a `WEBHOOKS_MONGO_URL`, si se define). Debe ser el mismo valor en los dos procesos.
+`PORT_WEBHOOKS` (4002) es el puerto del receptor de webhooks de Stripe de mongoAPI: el Gateway le reenvía `POST /webhooks/stripe/accounts` y `POST /webhooks/stripe/payments` (o a `WEBHOOKS_MONGO_URL`, si se define). Debe ser el mismo valor en los dos procesos.
 
 `PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Con `npm run dev`, un solo `.env` raíz se comparte entre procesos; los archivos por servicio solo completan valores ausentes.
 
@@ -1756,7 +1812,7 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 | `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_OWNER_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD`, `SEED_HUERTA_DELIVERY_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
 | `GATEWAY_COMPOSE_RETRIES` | opcional | Intentos de composición inicial del Gateway, uno cada 2 s. Por omisión 15 y, con `NODE_ENV=production`, 90 (~3 min, el arranque en frío de las bases alojadas). |
 | `CORS_ORIGIN` | orígenes separados por comas | Sin definir, CORS queda abierto. Ejemplo: la URL del dashboard. Se ignora la barra final de cada origen. |
-| `SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET` | llaves y secreto de firma de Stripe | Pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect"): la publicable del mismo modo que la secreta; el secreto de firma, el del destino de eventos que apunta a `https://<api>/webhooks/stripe/accounts`. Sin la secreta el servicio arranca y los pagos responden `SERVICE_UNAVAILABLE`. |
+| `SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET`, `STRIPE_PAYMENTS_WEBHOOK_SECRET` | llaves y secretos de firma de Stripe | Pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect" y "Pagos con tarjeta de las órdenes"): la publicable del mismo modo que la secreta; cada secreto de firma, el de su destino de eventos (`https://<api>/webhooks/stripe/accounts` y `https://<api>/webhooks/stripe/payments`). Sin la secreta el servicio arranca y los pagos responden `SERVICE_UNAVAILABLE`. |
 | `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |
 
 El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; la plantilla raíz y las plantillas heredadas por servicio las documentan.

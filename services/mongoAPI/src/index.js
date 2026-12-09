@@ -80,11 +80,14 @@ import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
 import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { setupPayments } from './infrastructure/payments-setup.js';
+import { SYSTEM_CTX } from './infrastructure/order-payments.js';
+import { CARD_PAYMENT_WINDOW_MS, assertCardAmount, toCentavos } from './domain/order-payment.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock, openUserSession, sessionGates } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
   acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial,
   storeItemDenial, managesStoreItems, seesStoreItems, categoryDenial, reportStoreScope, storeManagementDenial,
+  HIDDEN_PAYMENT_STATUSES,
 } from './domain/access.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -186,12 +189,14 @@ function viewableOrder(ctx, order) {
 
 // Qué órdenes ve quien consulta: un cliente las suyas; el personal de mostrador
 // las de sus sucursales; el repartidor las disponibles para aceptar de sus
-// sucursales más las asignadas a él; scope:all_stores todas.
+// sucursales más las asignadas a él; scope:all_stores todas. Las órdenes con tarjeta
+// que nunca se autorizaron solo las ve su cliente (HIDDEN_PAYMENT_STATUSES).
+const visibleToStore = { paymentStatus: { $nin: HIDDEN_PAYMENT_STATUSES } };
 function ordersFilter(me, { userId, storeId }) {
   if (userId && String(userId) === String(me.id)) return { userId: oid(me.id), ...(storeId ? { storeId: oid(storeId) } : {}) };
 
   if (hasPermission(me, PERMISSIONS.ALL_STORES)) {
-    return { ...(userId ? { userId: oid(userId) } : {}), ...(storeId ? { storeId: oid(storeId) } : {}) };
+    return { ...(userId ? { userId: oid(userId) } : {}), ...(storeId ? { storeId: oid(storeId) } : {}), ...visibleToStore };
   }
 
   const prepares = hasPermission(me, PERMISSIONS.ORDERS_PREPARE);
@@ -200,9 +205,10 @@ function ordersFilter(me, { userId, storeId }) {
     if (storeId && !inStoreScope(me, storeId)) throw forbidden('Esa sucursal no está asignada a tu usuario.', 'STORE_NOT_ASSIGNED', { storeId: String(storeId) });
     const stores = storeId ? oid(storeId) : { $in: me.storeIds.map(oid) };
     const customer = userId ? { userId: oid(userId) } : {};
-    if (prepares) return { storeId: stores, ...customer };
+    if (prepares) return { storeId: stores, ...customer, ...visibleToStore };
     return {
       ...customer,
+      ...visibleToStore,
       $or: [
         { storeId: stores, mode: 'DELIVERY', status: 'READY', driverId: null },
         { driverId: oid(me.id), ...(storeId ? { storeId: oid(storeId) } : {}) },
@@ -606,10 +612,14 @@ async function releasePickupSlot(storeId, startsAt) {
 }
 
 // ---------- Crear una orden (createOrder y checkoutCart) ----------
-async function placeOrder({ userId, mode, storeId, address, addressId, items, notes, idempotencyKey, quoteId, pickupSlotStart }, ctx) {
+// Con tarjeta (PIC-166): antes de apartar nada se exige el mínimo de Stripe y la cuenta lista de
+// la sucursal; la orden nace REQUIRES_PAYMENT (oculta a la sucursal) con stock y turno apartados
+// y, en la web, con su Checkout Session. Si Stripe falla al crear la sesión, la orden se cancela
+// (repone stock y turno) y responde SERVICE_UNAVAILABLE (PAYMENTS).
+async function placeOrder({ userId, mode, storeId, address, addressId, items, notes, idempotencyKey, quoteId, pickupSlotStart, paymentMethod = 'CASH', cardFlow = 'HOSTED_CHECKOUT', fromCart = false }, ctx) {
   if (idempotencyKey) {
     const existing = await Order.findOne({ userId: oid(userId), idempotencyKey });
-    if (existing) return existing;
+    if (existing) return resumeCardCheckout(existing);
   }
 
   const user = await User.findById(userId);
@@ -624,6 +634,12 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
   if (quoteId) await assertMatchesQuote(quoteId, { mode, store }, priced);
 
   if (mode === 'DELIVERY' && pickupSlotStart) throw new DomainError('Una orden a domicilio no puede elegir un turno de recogida.', 'PICKUP_SLOT_FOR_DELIVERY');
+  const card = paymentMethod === 'CARD';
+  let destination = null;
+  if (card) {
+    assertCardAmount(store._id, priced.total);
+    destination = await orderPayments.cardDestination(store);
+  }
   // Reserva de cupo y stock antes de guardar la orden. Ambos se liberan si la escritura falla.
   let reservedSlot = null;
   let taken = [];
@@ -643,13 +659,19 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
       deliveryFee: priced.deliveryFee,
       total: priced.total,
       notes,
+      paymentMethod: card ? 'CARD' : 'CASH',
+      paymentStatus: card ? 'REQUIRES_PAYMENT' : 'NOT_REQUIRED',
+      payment: card ? {
+        flow: cardFlow, livemode: orderPayments.livemode, amountCents: toCentavos(priced.total), destination,
+        expiresAt: new Date(Date.now() + CARD_PAYMENT_WINDOW_MS), fromCart,
+      } : null,
       // Quien crea la orden: el cliente, o el admin / gestor de usuarios que la crea a su nombre.
       statusHistory: [statusChangeEntry('PENDING', ctx.currentUser?.id ? ctx.currentUser : { id: user._id, role: 'CUSTOMER' })],
     });
   } catch (err) {
     if (taken.length) await releaseStock(taken);
     if (reservedSlot) await releasePickupSlot(store._id, reservedSlot);
-    if (err.code === 11000 && idempotencyKey) return Order.findOne({ userId: user._id, idempotencyKey });
+    if (err.code === 11000 && idempotencyKey) return resumeCardCheckout(await Order.findOne({ userId: user._id, idempotencyKey }));
     throw err;
   }
 
@@ -660,9 +682,24 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
     metadata: {
       number: order.number, customerId: String(order.userId), storeId: String(order.storeId), mode: order.mode,
       total: order.total, deliveryFee: order.deliveryFee, itemCount: order.items.length, quoteId: quoteId ?? null,
+      paymentMethod: order.paymentMethod,
     },
   }, ctx);
-  return order;
+  return card ? resumeCardCheckout(order, store.name) : order;
+}
+
+// Orden web con tarjeta sin sesión de pago (recién creada, o un reintento tras un corte):
+// crea la Checkout Session (idempotente). Si Stripe no la crea, la orden se cancela.
+async function resumeCardCheckout(order, storeName) {
+  if (!order || order.paymentMethod !== 'CARD' || order.payment?.flow !== 'HOSTED_CHECKOUT') return order;
+  if (order.payment.checkoutSessionId || order.paymentStatus !== 'REQUIRES_PAYMENT' || order.status !== 'PENDING') return order;
+  try {
+    return await orderPayments.startHostedCheckout(order, storeName ?? (await Store.findById(order.storeId).select('name'))?.name ?? order.number);
+  } catch (err) {
+    await systemCancelOrder(order._id, SYSTEM_CTX, { paymentStatus: 'ABANDONED' }).catch(cancelErr =>
+      console.error(`⚠️  No se pudo cancelar la orden ${order.number} sin sesión de pago (${cancelErr?.name ?? 'error'}); el barrido la abandonará.`));
+    throw err;
+  }
 }
 
 // ---------- Carrito (Redis) ----------
@@ -850,11 +887,16 @@ const storeInvitationResolvers = createStoreInvitationResolvers({
   requireAuth, forbidden, emitEvent,
   newId: () => new mongoose.Types.ObjectId(),
 });
-// Cuenta de pagos de cada sucursal (Stripe Connect). Sin Stripe configurado mongoAPI arranca
-// igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
+// Cuenta de pagos de cada sucursal y pago de órdenes con tarjeta (Stripe Connect). Sin Stripe
+// configurado mongoAPI arranca igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
 const storePaymentResolvers = setupPayments({
-  redisClient, withLock: withRedisLeaseLock, emitEvent, category: CATEGORIES.ADMIN, requireAuth, deny,
+  redisClient, withLock: withRedisLeaseLock, emitEvent, category: CATEGORIES.ADMIN, orderCategory: CATEGORIES.ORDER,
+  requireAuth, forbidden, deny,
+  storeOwnerIds: storeIds => rbac.storeOwnerIds(storeIds),
+  cancelOrder: (orderId, ctx) => systemCancelOrder(orderId, ctx),
+  clearCart: userId => withRedisLeaseLock(redisClient, cartMutationLockKey(userId), () => cartStore.clearCart(userId), { service: 'CART' }),
 });
+const { orderPayments } = storePaymentResolvers;
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone
 // stock al cancelar). El cambio y su entrada en statusHistory son UNA escritura
@@ -885,7 +927,42 @@ function statusChangeUpdate(status, actor) {
   }];
 }
 
-async function changeOrderStatus(order, status, ctx, { cancel = false } = {}) {
+// Orden con tarjeta (PIC-166): confirmar cobra la retención y cancelar libera la retención o
+// reembolsa, en ese orden. Todo cambio de estado de una orden con tarjeta va bajo el lock de
+// pagos de la orden, para que ninguna otra transición caiga entre el dinero y el estado. Si
+// Stripe no cobra o no devuelve, el estado no cambia (PAYMENT_CAPTURE_FAILED,
+// PAYMENT_REFUND_FAILED o SERVICE_UNAVAILABLE). Los demás cambios no mueven dinero.
+async function changeOrderStatus(order, status, ctx, opts = {}) {
+  if (order.paymentMethod !== 'CARD') return applyStatusChange(order, status, ctx, opts);
+  return orderPayments.withOrderLock(order._id, async () => {
+    let current = await loadOrder(order._id);
+    if (status === 'CONFIRMED' || status === 'CANCELLED') {
+      const denial = orderStatusDenial(ctx.currentUser, current, status);
+      if (denial) denyOrder(denial, opts);
+      assertTransition(current.status, status, current.mode);
+      if (status === 'CONFIRMED') current = await orderPayments.captureForConfirmation(current);
+      else current = await orderPayments.releaseForCancellation(current, ctx);
+    }
+    return applyStatusChange(current, status, ctx, opts);
+  });
+}
+
+// Cancelación del sistema (pago abandonado, retención vencida): sin permisos de sesión ni autor en
+// el historial; repone stock y turno como cualquier cancelación. Ya terminada, la devuelve igual.
+async function systemCancelOrder(orderId, ctx, { paymentStatus } = {}) {
+  for (;;) {
+    const order = await Order.findById(orderId);
+    if (!order) return null;
+    if (order.status === 'CANCELLED' || order.status === 'DELIVERED') return order;
+    const previous = order.status;
+    const update = statusChangeUpdate('CANCELLED', null);
+    if (paymentStatus) update[0].$set.paymentStatus = { $literal: paymentStatus };
+    const updated = await Order.findOneAndUpdate({ _id: order._id, status: previous, driverId: order.driverId ?? null }, update, { returnDocument: 'after' });
+    if (updated) return finishStatusChange(updated, previous, 'CANCELLED', ctx);
+  }
+}
+
+async function applyStatusChange(order, status, ctx, { cancel = false } = {}) {
   const actor = ctx.currentUser;
   // Cada reintento significa que el estado avanzó (las transiciones no regresan)
   // o que cambió el repartidor de una orden READY: termina.
@@ -1018,7 +1095,7 @@ async function releaseDelivery(orderId, ctx) {
 // ---------- Reparto: ubicación del repartidor (Redis, solo el último punto) ----------
 // Se reporta cada ~3 s por repartidor y se lee cada ~2 s por cliente: de la orden se
 // carga solo lo que deciden el acceso y el estado (domain/access.js, driver-location.js).
-const LOCATION_ORDER_FIELDS = 'status mode driverId storeId userId';
+const LOCATION_ORDER_FIELDS = 'status mode driverId storeId userId paymentStatus';
 const loadOrderForLocation = orderId =>
   (mongoose.isValidObjectId(orderId) ? Order.findById(orderId).select(LOCATION_ORDER_FIELDS).lean() : null);
 
@@ -1098,6 +1175,7 @@ const resolvers = {
   // Catálogo de la sucursal (marketplace). Si está inactiva solo lo ve quien lo administra.
   Store: {
     __resolveReference: ref => Store.findById(ref.id).exec(),
+    acceptsCardPayments: store => orderPayments.storeAcceptsCards(store._id),
     products: (store, args, ctx) => listProducts(storeFilterOf(ctx, store, args.activeOnly), args),
     packages: (store, { activeOnly }, ctx) => listPackages(storeFilterOf(ctx, store, activeOnly)),
     // Categorías (globales) con al menos un producto activo en esta sucursal.
@@ -1131,6 +1209,13 @@ const resolvers = {
     },
     // Mismas reglas que la consulta driverLocation (quien no puede ver la orden, null).
     driverLocation: (o, _, ctx) => (canViewOrder(ctx.currentUser, o) ? currentDriverLocation(o) : null),
+    // Pago (PIC-166). Las órdenes anteriores no tienen estos campos: efectivo.
+    paymentMethod: o => o.paymentMethod ?? 'CASH',
+    paymentStatus: o => o.paymentStatus ?? 'NOT_REQUIRED',
+    paymentExpiresAt: o => (o.paymentStatus === 'REQUIRES_PAYMENT' ? o.payment?.expiresAt ?? null : null),
+    // La liga de la página de pago, solo para el cliente de la orden y mientras puede pagar.
+    checkoutUrl: (o, _, ctx) => (o.paymentStatus === 'REQUIRES_PAYMENT' && o.status === 'PENDING' && sameId(ctx.currentUser?.id, o.userId)
+      && o.payment?.checkoutUrl && new Date(o.payment.expiresAt) > new Date() ? o.payment.checkoutUrl : null),
   },
 
   OrderStatusChange: {
@@ -1426,7 +1511,7 @@ const resolvers = {
     packageComponentDemand: async (_, { from, to, storeId }, ctx) => {
       const stores = reportStoreMatch(ctx, storeId);
       const rows = await Order.aggregate([
-        { $match: { status: { $ne: 'CANCELLED' }, createdAt: { $gte: new Date(from), $lte: new Date(to) }, ...stores } },
+        { $match: { status: { $ne: 'CANCELLED' }, createdAt: { $gte: new Date(from), $lte: new Date(to) }, ...stores, ...visibleToStore } },
         { $unwind: '$items' },
         { $match: { 'items.packageId': { $ne: null } } },
         { $unwind: '$items.contents' },
@@ -1850,13 +1935,13 @@ const resolvers = {
 
     // Compra el carrito del usuario autenticado. Si alguna partida ya no se
     // puede comprar, se rechaza con la lista; el carrito se vacía solo si la
-    // orden se creó.
+    // orden se creó (en efectivo) o cuando se autoriza la tarjeta (PIC-166).
     checkoutCart: async (_, { input }, ctx) => {
       const me = requireAuth(ctx);
       return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
         if (input.idempotencyKey) {
           const existing = await Order.findOne({ userId: oid(me.id), idempotencyKey: input.idempotencyKey });
-          if (existing) return existing;
+          if (existing) return resumeCardCheckout(existing);
         }
 
         const refs = await cartStore.getCart(me.id);
@@ -1870,8 +1955,8 @@ const resolvers = {
           });
         }
 
-        const order = await placeOrder({ ...input, userId: me.id, items: refs }, ctx);
-        await cartStore.clearCart(me.id);
+        const order = await placeOrder({ ...input, userId: me.id, items: refs, fromCart: true }, ctx);
+        if (order.paymentMethod !== 'CARD') await cartStore.clearCart(me.id);
         return order;
       }, { service: 'CART' });
     },
@@ -1894,6 +1979,9 @@ const resolvers = {
       if (!order) throw notFound('ORDER', id);
       return changeOrderStatus(order, 'CANCELLED', ctx, { cancel: true });
     },
+
+    // PaymentSheet (Android) de una orden con tarjeta sin pagar: solo su cliente (PIC-166).
+    createOrderPaymentSheet: (_, { orderId }, ctx) => orderPayments.createPaymentSheet(orderId, ctx),
 
     // ---------- Reparto ----------
     acceptDelivery: (_, { orderId }, ctx) => acceptDelivery(orderId, ctx),

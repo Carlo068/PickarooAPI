@@ -1,16 +1,19 @@
-// Webhooks de Stripe (PIC-165): el gateway publica POST /webhooks/stripe/accounts y reenvía
-// los bytes exactos del cuerpo (la firma se calcula sobre ellos), con content-type y
-// stripe-signature, al receptor local de mongoAPI (127.0.0.1:PORT_WEBHOOKS). Devuelve el
-// estado que responde mongoAPI; si no responde o tarda, 503 para que Stripe reintente.
+// Webhooks de Stripe (PIC-165 cuentas, PIC-166 pagos): el gateway publica
+// POST /webhooks/stripe/accounts y POST /webhooks/stripe/payments y reenvía los bytes exactos
+// del cuerpo (la firma se calcula sobre ellos), con content-type y stripe-signature, a la misma
+// ruta del receptor local de mongoAPI (127.0.0.1:PORT_WEBHOOKS). Devuelve el estado que
+// responde mongoAPI; si no responde o tarda, 503 para que Stripe reintente.
 
 export const STRIPE_ACCOUNTS_WEBHOOK_PATH = '/webhooks/stripe/accounts';
+export const STRIPE_PAYMENTS_WEBHOOK_PATH = '/webhooks/stripe/payments';
+export const STRIPE_WEBHOOK_PATHS = Object.freeze([STRIPE_ACCOUNTS_WEBHOOK_PATH, STRIPE_PAYMENTS_WEBHOOK_PATH]);
 export const MAX_WEBHOOK_BODY = '512kb';
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 // WEBHOOKS_MONGO_URL (base, sin la ruta), si no http://127.0.0.1:${PORT_WEBHOOKS || 4002}.
-export function webhookTargetUrl(env = process.env) {
+export function webhookTargetUrl(env = process.env, path = STRIPE_ACCOUNTS_WEBHOOK_PATH) {
   const base = String(env.WEBHOOKS_MONGO_URL ?? '').trim().replace(/\/+$/, '') || `http://127.0.0.1:${parseInt(env.PORT_WEBHOOKS, 10) || 4002}`;
-  return `${base}${STRIPE_ACCOUNTS_WEBHOOK_PATH}`;
+  return `${base}${path}`;
 }
 
 // Manejador de Express; espera el cuerpo crudo (express.raw) en req.body.

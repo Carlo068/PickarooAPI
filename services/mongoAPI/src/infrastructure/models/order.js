@@ -9,6 +9,7 @@
 import mongoose from 'mongoose';
 import { UNITS, ORDER_MODES, ORDER_STATUSES, PACKAGE_MAX_ITEMS, STATUS_HISTORY_MAX, ACTIVE_DELIVERY_STATUSES } from '../../domain/entities.js';
 import { ROLES } from '../../domain/access.js';
+import { PAYMENT_METHODS, PAYMENT_STATUSES, CARD_FLOWS } from '../../domain/order-payment.js';
 import { text, optionalText, money, integer, ref, optionalRef, choice, array, sub, main, assertOneRef } from './helpers.js';
 import { location } from './location.js';
 import { packageItem } from './package.js';
@@ -36,6 +37,31 @@ const statusChange = sub({
   inferred: { type: Boolean, default: false },
 });
 
+// Pago con tarjeta (PIC-166): ids de Stripe y fechas. Privado: GraphQL solo expone
+// paymentMethod, paymentStatus, el plazo para pagar y, a su cliente, la liga de pago.
+const orderPayment = sub({
+  flow: { type: String, enum: CARD_FLOWS, required: true },
+  livemode: { type: Boolean, required: true },
+  amountCents: { type: Number, required: true, min: 0 }, // total en centavos (toCentavos)
+  destination: { type: String, required: true }, // cuenta conectada de la sucursal (acct_…)
+  expiresAt: { type: Date, required: true }, // plazo para pagar; luego el barrido la abandona
+  fromCart: { type: Boolean, default: false }, // checkoutCart: el carrito se vacía al autorizar
+  cartClearedAt: { type: Date, default: null },
+  checkoutSessionId: { type: String, default: null }, // HOSTED_CHECKOUT
+  checkoutUrl: { type: String, default: null },
+  paymentIntentId: { type: String, default: null },
+  chargeId: { type: String, default: null },
+  authorizedAt: { type: Date, default: null },
+  capturedAt: { type: Date, default: null },
+  canceledAt: { type: Date, default: null },
+  refundedAt: { type: Date, default: null },
+  disputeId: { type: String, default: null },
+  disputedAt: { type: Date, default: null },
+  transferId: { type: String, default: null },
+  reversalAmountCents: { type: Number, default: null },
+  transferReversalId: { type: String, default: null }, // 'NONE' si no quedaba nada que revertir
+});
+
 const order = main({
   number: { ...text(40), unique: true },
   idempotencyKey: { type: String, trim: true, maxlength: 128, default: null },
@@ -54,6 +80,10 @@ const order = main({
   deliveryFee: { ...money(0), default: 0 },
   total: money(0), // lo cobrado al cliente
   notes: optionalText(500),
+  // Las órdenes anteriores a PIC-166 no tienen estos campos: se leen como CASH / NOT_REQUIRED.
+  paymentMethod: choice(PAYMENT_METHODS, 'CASH'),
+  paymentStatus: choice(PAYMENT_STATUSES, 'NOT_REQUIRED'),
+  payment: { type: orderPayment, default: null },
 });
 order.pre('validate', function () {
   if (this.mode === 'DELIVERY' && !this.deliveryAddress) this.invalidate('deliveryAddress', 'Una orden a domicilio necesita una dirección.');
@@ -63,6 +93,9 @@ order.index({ userId: 1, createdAt: -1 });
 order.index({ userId: 1, 'statusHistory.at': -1 });
 order.index({ status: 1, createdAt: -1 });
 order.index({ storeId: 1, status: 1 });
+// Barrido de órdenes con tarjeta sin pagar (PIC-166) y búsqueda por PaymentIntent (webhooks).
+order.index({ 'payment.expiresAt': 1 }, { partialFilterExpression: { paymentStatus: 'REQUIRES_PAYMENT' } });
+order.index({ 'payment.paymentIntentId': 1 }, { partialFilterExpression: { 'payment.paymentIntentId': { $type: 'string' } } });
 order.index({ userId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
 // Entregas disponibles de una sucursal (READY, DELIVERY, sin repartidor), la más antigua primero.
 order.index({ storeId: 1, status: 1, mode: 1, driverId: 1, createdAt: 1 });
