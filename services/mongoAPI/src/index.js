@@ -80,8 +80,7 @@ import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
 import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { setupPayments } from './infrastructure/payments-setup.js';
-import { SYSTEM_CTX } from './infrastructure/order-payments.js';
-import { CARD_PAYMENT_WINDOW_MS, assertCardAmount, toCentavos } from './domain/order-payment.js';
+import { CARD_PAYMENT_WINDOW_MS, assertCardAmount, cartLinesAfterOrder, toCentavos } from './domain/order-payment.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock, openUserSession, sessionGates } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
@@ -615,11 +614,12 @@ async function releasePickupSlot(storeId, startsAt) {
 // Con tarjeta (PIC-166): antes de apartar nada se exige el mínimo de Stripe y la cuenta lista de
 // la sucursal; la orden nace REQUIRES_PAYMENT (oculta a la sucursal) con stock y turno apartados
 // y, en la web, con su Checkout Session. Si Stripe falla al crear la sesión, la orden se cancela
-// (repone stock y turno) y responde SERVICE_UNAVAILABLE (PAYMENTS).
+// (repone stock y turno) y responde SERVICE_UNAVAILABLE (PAYMENTS). Repetir la compra de una
+// orden con tarjeta que ya no se puede pagar: ORDER_NOT_AWAITING_PAYMENT (otra idempotencyKey).
 async function placeOrder({ userId, mode, storeId, address, addressId, items, notes, idempotencyKey, quoteId, pickupSlotStart, paymentMethod = 'CASH', cardFlow = 'HOSTED_CHECKOUT', fromCart = false }, ctx) {
   if (idempotencyKey) {
     const existing = await Order.findOne({ userId: oid(userId), idempotencyKey });
-    if (existing) return resumeCardCheckout(existing);
+    if (existing) return checkoutCardOrder(existing);
   }
 
   const user = await User.findById(userId);
@@ -671,7 +671,7 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
   } catch (err) {
     if (taken.length) await releaseStock(taken);
     if (reservedSlot) await releasePickupSlot(store._id, reservedSlot);
-    if (err.code === 11000 && idempotencyKey) return resumeCardCheckout(await Order.findOne({ userId: user._id, idempotencyKey }));
+    if (err.code === 11000 && idempotencyKey) return checkoutCardOrder(await Order.findOne({ userId: user._id, idempotencyKey }));
     throw err;
   }
 
@@ -685,22 +685,12 @@ async function placeOrder({ userId, mode, storeId, address, addressId, items, no
       paymentMethod: order.paymentMethod,
     },
   }, ctx);
-  return card ? resumeCardCheckout(order, store.name) : order;
+  return card ? orderPayments.checkoutOrder(order, () => store.name) : order;
 }
 
-// Orden web con tarjeta sin sesión de pago (recién creada, o un reintento tras un corte):
-// crea la Checkout Session (idempotente). Si Stripe no la crea, la orden se cancela.
-async function resumeCardCheckout(order, storeName) {
-  if (!order || order.paymentMethod !== 'CARD' || order.payment?.flow !== 'HOSTED_CHECKOUT') return order;
-  if (order.payment.checkoutSessionId || order.paymentStatus !== 'REQUIRES_PAYMENT' || order.status !== 'PENDING') return order;
-  try {
-    return await orderPayments.startHostedCheckout(order, storeName ?? (await Store.findById(order.storeId).select('name'))?.name ?? order.number);
-  } catch (err) {
-    await systemCancelOrder(order._id, SYSTEM_CTX, { paymentStatus: 'ABANDONED' }).catch(cancelErr =>
-      console.error(`⚠️  No se pudo cancelar la orden ${order.number} sin sesión de pago (${cancelErr?.name ?? 'error'}); el barrido la abandonará.`));
-    throw err;
-  }
-}
+// Compra repetida (misma idempotencyKey): con tarjeta, retoma la sesión de pago o rechaza la orden
+// muerta sin pagar (order-payments.checkoutOrder); en efectivo, la orden tal cual.
+const checkoutCardOrder = order => orderPayments.checkoutOrder(order, async () => (await Store.findById(order.storeId).select('name'))?.name ?? order.number);
 
 // ---------- Carrito (Redis) ----------
 // Lee el carrito, lo contrasta con el catálogo actual y cotiza lo disponible.
@@ -894,7 +884,10 @@ const storePaymentResolvers = setupPayments({
   requireAuth, forbidden, deny,
   storeOwnerIds: storeIds => rbac.storeOwnerIds(storeIds),
   cancelOrder: (orderId, ctx) => systemCancelOrder(orderId, ctx),
-  clearCart: userId => withRedisLeaseLock(redisClient, cartMutationLockKey(userId), () => cartStore.clearCart(userId), { service: 'CART' }),
+  // Al autorizarse la tarjeta: quita del carrito solo lo que compró la orden (lo agregado después se queda).
+  removeOrderFromCart: (userId, items) => withRedisLeaseLock(redisClient, cartMutationLockKey(userId), async () => {
+    await cartStore.setCartQuantities(userId, cartLinesAfterOrder(await cartStore.getCart(String(userId)), items));
+  }, { service: 'CART', unavailableService: 'CART' }),
 });
 const { orderPayments } = storePaymentResolvers;
 
@@ -934,30 +927,29 @@ function statusChangeUpdate(status, actor) {
 // PAYMENT_REFUND_FAILED o SERVICE_UNAVAILABLE). Los demás cambios no mueven dinero.
 async function changeOrderStatus(order, status, ctx, opts = {}) {
   if (order.paymentMethod !== 'CARD') return applyStatusChange(order, status, ctx, opts);
-  return orderPayments.withOrderLock(order._id, async () => {
-    let current = await loadOrder(order._id);
-    if (status === 'CONFIRMED' || status === 'CANCELLED') {
+  return orderPayments.changeStatus(order._id, status, ctx, {
+    check: current => {
       const denial = orderStatusDenial(ctx.currentUser, current, status);
       if (denial) denyOrder(denial, opts);
       assertTransition(current.status, status, current.mode);
-      if (status === 'CONFIRMED') current = await orderPayments.captureForConfirmation(current);
-      else current = await orderPayments.releaseForCancellation(current, ctx);
-    }
-    return applyStatusChange(current, status, ctx, opts);
+    },
+    apply: current => applyStatusChange(current, status, ctx, opts),
   });
 }
 
 // Cancelación del sistema (pago abandonado, retención vencida): sin permisos de sesión ni autor en
 // el historial; repone stock y turno como cualquier cancelación. Ya terminada, la devuelve igual.
-async function systemCancelOrder(orderId, ctx, { paymentStatus } = {}) {
+async function systemCancelOrder(orderId, ctx) {
   for (;;) {
     const order = await Order.findById(orderId);
     if (!order) return null;
     if (order.status === 'CANCELLED' || order.status === 'DELIVERED') return order;
     const previous = order.status;
-    const update = statusChangeUpdate('CANCELLED', null);
-    if (paymentStatus) update[0].$set.paymentStatus = { $literal: paymentStatus };
-    const updated = await Order.findOneAndUpdate({ _id: order._id, status: previous, driverId: order.driverId ?? null }, update, { returnDocument: 'after' });
+    const updated = await Order.findOneAndUpdate(
+      { _id: order._id, status: previous, driverId: order.driverId ?? null },
+      statusChangeUpdate('CANCELLED', null),
+      { returnDocument: 'after' },
+    );
     if (updated) return finishStatusChange(updated, previous, 'CANCELLED', ctx);
   }
 }
@@ -1941,7 +1933,7 @@ const resolvers = {
       return withRedisLeaseLock(redisClient, cartMutationLockKey(me.id), async () => {
         if (input.idempotencyKey) {
           const existing = await Order.findOne({ userId: oid(me.id), idempotencyKey: input.idempotencyKey });
-          if (existing) return resumeCardCheckout(existing);
+          if (existing) return checkoutCardOrder(existing);
         }
 
         const refs = await cartStore.getCart(me.id);

@@ -27,7 +27,7 @@ export const paymentsRefreshUrl = () => `${customerWebUrl()}/sucursal/pagos`;
 
 export function setupPayments({
   redisClient, withLock, emitEvent, category, orderCategory, requireAuth, forbidden, deny,
-  storeOwnerIds, cancelOrder, clearCart, env = process.env, logger = console,
+  storeOwnerIds, cancelOrder, removeOrderFromCart, env = process.env, logger = console,
 }) {
   const config = resolvePaymentsConfig(env);
   for (const error of config.errors) logger.error(`🚨 ${error}`);
@@ -40,7 +40,7 @@ export function setupPayments({
   });
 
   const orderPayments = createOrderPayments({
-    Order, StorePaymentAccount, stripe, config, redisClient, withLock, storeOwnerIds, cancelOrder, clearCart,
+    Order, StorePaymentAccount, stripe, config, redisClient, withLock, storeOwnerIds, cancelOrder, removeOrderFromCart,
     requireAuth, forbidden, emitEvent, category: orderCategory, webUrl: customerWebUrl, logger,
   });
 

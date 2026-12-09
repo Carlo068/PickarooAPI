@@ -37,6 +37,15 @@ const statusChange = sub({
   inferred: { type: Boolean, default: false },
 });
 
+// Una disputa del cargo y la reversa de la transferencia a la sucursal (una entrada por disputa).
+const orderDispute = sub({
+  disputeId: { type: String, required: true },
+  transferId: { type: String, default: null },
+  reversalAmountCents: { type: Number, default: 0, min: 0 }, // guardado antes de llamar a Stripe
+  transferReversalId: { type: String, default: null }, // 'NONE' si no quedaba nada que revertir
+  createdAt: { type: Date, default: null },
+});
+
 // Pago con tarjeta (PIC-166): ids de Stripe y fechas. Privado: GraphQL solo expone
 // paymentMethod, paymentStatus, el plazo para pagar y, a su cliente, la liga de pago.
 const orderPayment = sub({
@@ -49,17 +58,18 @@ const orderPayment = sub({
   cartClearedAt: { type: Date, default: null },
   checkoutSessionId: { type: String, default: null }, // HOSTED_CHECKOUT
   checkoutUrl: { type: String, default: null },
+  // Intentos tras un rechazo definitivo de Stripe: forman parte de la llave de idempotencia.
+  sessionAttempt: { type: Number, default: 0 },
+  captureAttempt: { type: Number, default: 0 },
+  refundAttempt: { type: Number, default: 0 },
   paymentIntentId: { type: String, default: null },
   chargeId: { type: String, default: null },
   authorizedAt: { type: Date, default: null },
   capturedAt: { type: Date, default: null },
   canceledAt: { type: Date, default: null },
   refundedAt: { type: Date, default: null },
-  disputeId: { type: String, default: null },
   disputedAt: { type: Date, default: null },
-  transferId: { type: String, default: null },
-  reversalAmountCents: { type: Number, default: null },
-  transferReversalId: { type: String, default: null }, // 'NONE' si no quedaba nada que revertir
+  disputes: { type: [orderDispute], default: [] },
 });
 
 const order = main({
@@ -95,6 +105,8 @@ order.index({ status: 1, createdAt: -1 });
 order.index({ storeId: 1, status: 1 });
 // Barrido de órdenes con tarjeta sin pagar (PIC-166) y búsqueda por PaymentIntent (webhooks).
 order.index({ 'payment.expiresAt': 1 }, { partialFilterExpression: { paymentStatus: 'REQUIRES_PAYMENT' } });
+// Barrido: órdenes con tarjeta abandonadas o liberadas que siguen abiertas (cancelación cortada).
+order.index({ paymentStatus: 1, status: 1 }, { partialFilterExpression: { paymentMethod: 'CARD' } });
 order.index({ 'payment.paymentIntentId': 1 }, { partialFilterExpression: { 'payment.paymentIntentId': { $type: 'string' } } });
 order.index({ userId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
 // Entregas disponibles de una sucursal (READY, DELIVERY, sin repartidor), la más antigua primero.

@@ -271,7 +271,7 @@ input CheckoutCartInput {
   pickupSlotStart: DateTime
 
   """
-  CARD: la orden nace REQUIRES_PAYMENT y el carrito se vacía cuando se autoriza la tarjeta. Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS).
+  CARD: la orden nace REQUIRES_PAYMENT y, cuando se autoriza la tarjeta, sus artículos salen del carrito (lo agregado después se queda). Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS). Repetir la compra (misma idempotencyKey) de una orden con tarjeta que ya no se puede pagar: ORDER_NOT_AWAITING_PAYMENT; reintentar con otra idempotencyKey.
   """
   paymentMethod: PaymentMethod = CASH
 
@@ -369,7 +369,7 @@ input CreateOrderInput {
   pickupSlotStart: DateTime
 
   """
-  CARD: la orden nace REQUIRES_PAYMENT y se paga en línea. Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS).
+  CARD: la orden nace REQUIRES_PAYMENT y se paga en línea. Errores: CARD_PAYMENTS_UNAVAILABLE, SERVICE_UNAVAILABLE (PAYMENTS). Repetir la compra (misma idempotencyKey) de una orden con tarjeta que ya no se puede pagar (abandonada, cancelada o fuera de plazo): ORDER_NOT_AWAITING_PAYMENT; reintentar con otra idempotencyKey.
   """
   paymentMethod: PaymentMethod = CASH
 
@@ -790,7 +790,7 @@ type Mutation {
   clearCart: Boolean!
 
   """
-  Compra el carrito. Con paymentMethod CARD y HOSTED_CHECKOUT devuelve la orden con checkoutUrl (página de pago de Stripe, 31 min); el carrito se vacía al autorizarse la tarjeta.
+  Compra el carrito. Con paymentMethod CARD y HOSTED_CHECKOUT devuelve la orden con checkoutUrl (página de pago de Stripe, 31 min); los artículos de la orden salen del carrito al autorizarse la tarjeta.
   """
   checkoutCart(input: CheckoutCartInput!): Order!
 

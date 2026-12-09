@@ -162,25 +162,32 @@ function memoryLock() {
   };
 }
 
-function setup({ stripe = fakeStripe(), config = CONFIG, accounts = null, owners = [OWNER] } = {}) {
+function setup({ stripe = fakeStripe(), config = CONFIG, accounts = null, owners = [OWNER], withLock = memoryLock() } = {}) {
   let clock = START;
   const now = () => clock;
   const Order = fakeOrders(now);
   const events = [];
   const cartCleared = [];
   const cancelled = [];
+  const cartItems = [];
+  const faults = { cancel: 0, cart: 0 }; // cuántas veces fallan cancelOrder y el carrito
   const StorePaymentAccount = {
     async findOne() { return accounts === null ? { storeId: STORE, livemode: false, ownerUserId: OWNER, stripeAccountId: 'acct_9', transfersStatus: 'ACTIVE', closed: false } : accounts; },
   };
   const payments = createOrderPayments({
-    Order, StorePaymentAccount, stripe, config, redisClient: {}, withLock: memoryLock(),
+    Order, StorePaymentAccount, stripe, config, redisClient: {}, withLock,
     storeOwnerIds: async ids => new Map(ids.map(id => [id, owners])),
     // Lo que hace systemCancelOrder: CANCELLED y repone stock y turno (aquí se registra).
     cancelOrder: async orderId => {
+      if (faults.cancel > 0) { faults.cancel -= 1; throw new Error('corte al cancelar'); }
       cancelled.push(String(orderId));
       return Order.findOneAndUpdate({ _id: orderId }, { $set: { status: 'CANCELLED' } });
     },
-    clearCart: async userId => { cartCleared.push(String(userId)); },
+    removeOrderFromCart: async (userId, items) => {
+      if (faults.cart > 0) { faults.cart -= 1; throw new Error('Redis caído'); }
+      cartCleared.push(String(userId));
+      cartItems.push(items);
+    },
     requireAuth: ctx => {
       if (!ctx.currentUser) throw new DomainError('Sin sesión.', 'UNAUTHENTICATED');
       return ctx.currentUser;
@@ -195,17 +202,19 @@ function setup({ stripe = fakeStripe(), config = CONFIG, accounts = null, owners
   const newOrder = async ({ flow = 'HOSTED_CHECKOUT', paymentStatus = 'REQUIRES_PAYMENT', status = 'PENDING', fromCart = true, payment = {} } = {}) => {
     await Order.create({
       _id: ORDER, number: 'PK-20261209-ABC123', userId: CUSTOMER, storeId: STORE, status, total: 349.9,
+      items: [{ productId: 'prod1', quantity: 2 }, { packageId: 'pack1', quantity: 1 }],
       paymentMethod: 'CARD', paymentStatus,
       payment: {
         flow, livemode: false, amountCents: 34990, destination: 'acct_9', expiresAt: new Date(START.getTime() + 31 * 60_000), fromCart,
-        cartClearedAt: null, checkoutSessionId: null, checkoutUrl: null, paymentIntentId: null, chargeId: null, disputeId: null, transferReversalId: null, ...payment,
+        cartClearedAt: null, checkoutSessionId: null, checkoutUrl: null, paymentIntentId: null, chargeId: null,
+        sessionAttempt: 0, captureAttempt: 0, refundAttempt: 0, disputes: [], ...payment,
       },
     });
     return Order.findById(ORDER);
   };
   const event = (type, object) => ({ id: `evt_${type}`, object: 'event', type, data: { object } });
   return {
-    payments, stripe, Order, events, cartCleared, cancelled, newOrder, event,
+    payments, stripe, Order, events, cartCleared, cartItems, cancelled, faults, newOrder, event,
     advance: ms => { clock = new Date(clock.getTime() + ms); },
     order: () => Order.findById(ORDER),
   };
@@ -511,8 +520,12 @@ describe('webhooks: después de autorizar', () => {
     assert.equal(reversals[0].options.idempotencyKey, `order-${ORDER}-dispute-dp_1-reversal`);
     const saved = await t.order();
     assert.equal(saved.paymentStatus, 'DISPUTED');
-    assert.equal(saved.payment.disputeId, 'dp_1');
-    assert.match(saved.payment.transferReversalId, /^trr_/);
+    assert.equal(saved.payment.disputes.length, 1);
+    assert.deepEqual(
+      [saved.payment.disputes[0].disputeId, saved.payment.disputes[0].transferId, saved.payment.disputes[0].reversalAmountCents],
+      ['dp_1', 'tr_1', 34000],
+    );
+    assert.match(saved.payment.disputes[0].transferReversalId, /^trr_/);
   });
 
   test('la reversa falla una vez (Stripe caído): 500 para reintentar, y el reintento usa el mismo monto y la misma llave', async () => {
@@ -635,5 +648,233 @@ describe('barrido de órdenes sin pagar', () => {
     t.advance(40 * 60_000);
     assert.equal(await t.payments.sweepExpired(), 0);
     assert.equal((await t.order()).paymentStatus, 'REQUIRES_PAYMENT');
+  });
+});
+
+describe('cancelación cortada a la mitad (estado de pago escrito, la orden no se canceló)', () => {
+  test('sesión vencida y cancelOrder falla: el webhook responde error y la orden sigue abierta; el barrido la cancela una vez', async () => {
+    const t = setup();
+    await t.payments.startHostedCheckout(await t.newOrder(), 'X');
+    t.stripe.sessions.get('cs_1').status = 'expired';
+    t.faults.cancel = 1;
+    await assert.rejects(t.payments.handleEvent(t.event('checkout.session.expired', { id: 'cs_1', metadata: { orderId: ORDER } })));
+    let saved = await t.order();
+    assert.deepEqual([saved.status, saved.paymentStatus], ['PENDING', 'ABANDONED']); // oculta y con stock apartado
+    assert.equal(await t.payments.sweepExpired(), 1);
+    saved = await t.order();
+    assert.deepEqual([saved.status, saved.paymentStatus], ['CANCELLED', 'ABANDONED']);
+    assert.deepEqual(t.cancelled, [ORDER]);
+    assert.equal(await t.payments.sweepExpired(), 0);
+    assert.deepEqual(t.cancelled, [ORDER]);
+  });
+
+  test('el reintento del webhook también la repara', async () => {
+    const t = setup();
+    await t.payments.startHostedCheckout(await t.newOrder(), 'X');
+    t.stripe.sessions.get('cs_1').status = 'expired';
+    t.faults.cancel = 1;
+    const expired = t.event('checkout.session.expired', { id: 'cs_1', metadata: { orderId: ORDER } });
+    await assert.rejects(t.payments.handleEvent(expired));
+    await t.payments.handleEvent(expired);
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['CANCELLED', 'ABANDONED']);
+  });
+
+  test('la retención venció (AUTHORIZED → CANCELED) y cancelOrder falla: el barrido termina la cancelación', async () => {
+    const t = setup();
+    const { pi } = await authorized(t);
+    t.stripe.intents.get(pi.id).status = 'canceled';
+    t.faults.cancel = 1;
+    await assert.rejects(t.payments.handleEvent(t.event('payment_intent.canceled', { id: pi.id, metadata: { orderId: ORDER } })));
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['PENDING', 'CANCELED']);
+    assert.equal(await t.payments.sweepExpired(), 1);
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['CANCELLED', 'CANCELED']);
+  });
+});
+
+describe('crear o repetir la compra con tarjeta (checkoutOrder)', () => {
+  test('Stripe no crea la sesión: la orden se abandona y se cancela, y responde SERVICE_UNAVAILABLE; repetirla: ORDER_NOT_AWAITING_PAYMENT', async () => {
+    const stripe = fakeStripe();
+    stripe.checkout.sessions.create = async () => { throw stripeError(500, 'StripeAPIError'); };
+    const t = setup({ stripe });
+    const order = await t.newOrder();
+    assert.equal((await rejects(t.payments.checkoutOrder(order, () => 'X'), 'SERVICE_UNAVAILABLE')).service, 'PAYMENTS');
+    const saved = await t.order();
+    assert.deepEqual([saved.status, saved.paymentStatus], ['CANCELLED', 'ABANDONED']);
+    assert.deepEqual(t.cancelled, [ORDER]);
+    assert.deepEqual(await rejects(t.payments.checkoutOrder(saved, () => 'X'), 'ORDER_NOT_AWAITING_PAYMENT'), { orderId: ORDER, paymentStatus: 'ABANDONED', code: 'ORDER_NOT_AWAITING_PAYMENT' });
+  });
+
+  test('sin Stripe configurado y además falla la cancelación: el error original, y el barrido la cancela', async () => {
+    const t = setup({ stripe: null, config: { configured: false } });
+    const order = await t.newOrder();
+    t.faults.cancel = 1;
+    await rejects(t.payments.checkoutOrder(order, () => 'X'), 'SERVICE_UNAVAILABLE');
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['PENDING', 'ABANDONED']);
+    await t.payments.sweepExpired();
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['CANCELLED', 'ABANDONED']);
+  });
+
+  test('lock ocupado (otra petición creando la sesión): SERVICE_UNAVAILABLE sin abandonar la orden', async () => {
+    const busy = async () => { throw new DomainError('Otra operación.', 'SERVICE_UNAVAILABLE', { service: 'PAYMENTS' }); };
+    const t = setup({ withLock: busy });
+    const order = await t.newOrder();
+    await rejects(t.payments.checkoutOrder(order, () => 'X'), 'SERVICE_UNAVAILABLE');
+    assert.deepEqual([(await t.order()).status, (await t.order()).paymentStatus], ['PENDING', 'REQUIRES_PAYMENT']);
+    assert.deepEqual(t.cancelled, []);
+  });
+
+  test('repetida con sesión: la misma orden sin llamar a Stripe; efectivo: tal cual; fuera de plazo o cancelada sin pagar: ORDER_NOT_AWAITING_PAYMENT', async () => {
+    const t = setup();
+    const order = await t.payments.checkoutOrder(await t.newOrder(), () => 'X');
+    assert.equal(order.payment.checkoutSessionId, 'cs_1');
+    const calls = t.stripe.calls.length;
+    assert.equal((await t.payments.checkoutOrder(await t.order(), () => 'X')).payment.checkoutSessionId, 'cs_1');
+    assert.equal(t.stripe.calls.length, calls);
+    const cash = { _id: 'c1', paymentMethod: 'CASH', status: 'CANCELLED' };
+    assert.equal(await t.payments.checkoutOrder(cash, () => 'X'), cash);
+    t.advance(32 * 60_000);
+    await rejects(t.payments.checkoutOrder(await t.order(), () => 'X'), 'ORDER_NOT_AWAITING_PAYMENT');
+    await rejects(t.payments.checkoutOrder({ ...(await t.order()), status: 'CANCELLED' }, () => 'X'), 'ORDER_NOT_AWAITING_PAYMENT');
+  });
+
+  test('retomar la sesión tarde (corte tras crear la orden): el plazo se amplía desde ahora, con la llave del intento siguiente', async () => {
+    const t = setup();
+    await t.newOrder();
+    t.advance(60_000); // quedan 30 min: Stripe no aceptaría ese expires_at
+    const order = await t.payments.checkoutOrder(await t.order(), () => 'X');
+    const create = t.stripe.calls.find(c => c.op === 'sessions.create');
+    const newDeadline = START.getTime() + 60_000 + 31 * 60_000;
+    assert.equal(create.params.expires_at, Math.floor(newDeadline / 1000));
+    assert.equal(create.options.idempotencyKey, `order-${ORDER}-checkout-session-1`);
+    assert.equal(new Date(order.payment.expiresAt).getTime(), newDeadline);
+    assert.equal(order.payment.sessionAttempt, 1);
+  });
+});
+
+describe('cambio de estado de una orden con tarjeta: el dinero y luego el estado, bajo el lock', () => {
+  const steps = t => ({
+    log: [],
+    check(current) { this.log.push(`check:${current.status}`); },
+    async apply(current) {
+      this.log.push(`apply:${current.paymentStatus}`);
+      return t.Order.findOneAndUpdate({ _id: current._id }, { $set: { status: this.to } });
+    },
+  });
+
+  test('confirmar: valida, cobra y después escribe CONFIRMED (ya CAPTURED)', async () => {
+    const t = setup();
+    await authorized(t);
+    const s = { ...steps(t), to: 'CONFIRMED' };
+    const record = t.stripe.state;
+    record.onCapture = () => s.log.push('stripe:capture');
+    const saved = await t.payments.changeStatus(ORDER, 'CONFIRMED', {}, { check: c => s.check(c), apply: c => s.apply(c) });
+    assert.deepEqual(s.log, ['check:PENDING', 'stripe:capture', 'apply:CAPTURED']);
+    assert.deepEqual([saved.status, saved.paymentStatus], ['CONFIRMED', 'CAPTURED']);
+  });
+
+  test('si no se cobra, el estado no se escribe; si la validación falla, Stripe no se llama', async () => {
+    const t = setup();
+    await authorized(t);
+    t.stripe.state.captureError = stripeError(402, 'StripeCardError');
+    const s = { ...steps(t), to: 'CONFIRMED' };
+    await rejects(t.payments.changeStatus(ORDER, 'CONFIRMED', {}, { check: c => s.check(c), apply: c => s.apply(c) }), 'PAYMENT_CAPTURE_FAILED');
+    assert.deepEqual(s.log, ['check:PENDING']);
+    assert.equal((await t.order()).status, 'PENDING');
+    t.stripe.calls.length = 0;
+    const denied = () => { throw new DomainError('No.', 'FORBIDDEN', { reason: 'ORDER_STATUS_CHANGE_DENIED' }); };
+    await rejects(t.payments.changeStatus(ORDER, 'CANCELLED', {}, { check: denied, apply: c => s.apply(c) }), 'FORBIDDEN');
+    assert.equal(t.stripe.calls.length, 0);
+  });
+
+  test('dos cambios a la vez: el segundo espera a que el primero escriba su estado', async () => {
+    const t = setup();
+    await authorized(t);
+    const log = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const first = t.payments.changeStatus(ORDER, 'CONFIRMED', {}, {
+      check: () => {},
+      apply: async current => { log.push(`first:${current.status}`); await gate; return t.Order.findOneAndUpdate({ _id: ORDER }, { $set: { status: 'CONFIRMED' } }); },
+    });
+    const second = t.payments.changeStatus(ORDER, 'PREPARING', {}, {
+      check: () => {},
+      apply: async current => { log.push(`second:${current.status}`); return current; },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(log, ['first:PENDING', 'second:CONFIRMED']);
+  });
+
+  test('orden inexistente: NOT_FOUND', async () => {
+    await rejects(setup().payments.changeStatus('nope', 'CONFIRMED', {}, { check: () => {}, apply: c => c }), 'NOT_FOUND');
+  });
+});
+
+describe('carrito al autorizar: una sola vez y solo los artículos de la orden', () => {
+  test('recibe los artículos de la orden; si quitar falla, queda marcado y no se reintenta (nunca dos veces)', async () => {
+    const t = setup();
+    const order = await t.payments.startHostedCheckout(await t.newOrder(), 'X');
+    t.stripe.customerPays(order.payment.checkoutSessionId);
+    t.faults.cart = 1;
+    const completed = t.event('checkout.session.completed', { id: 'cs_1', metadata: { orderId: ORDER } });
+    await t.payments.handleEvent(completed);
+    assert.ok((await t.order()).payment.cartClearedAt);
+    await t.payments.handleEvent(completed);
+    assert.deepEqual(t.cartCleared, []);
+
+    const ok2 = setup();
+    const order2 = await ok2.payments.startHostedCheckout(await ok2.newOrder(), 'X');
+    ok2.stripe.customerPays(order2.payment.checkoutSessionId);
+    await ok2.payments.handleEvent(completed);
+    assert.deepEqual(ok2.cartItems, [[{ productId: 'prod1', quantity: 2 }, { packageId: 'pack1', quantity: 1 }]]);
+  });
+});
+
+describe('llaves de reintento tras un rechazo definitivo', () => {
+  test('cobro rechazado: el siguiente intento usa otra llave; red caída no cuenta intento', async () => {
+    const t = setup();
+    const { order } = await authorized(t);
+    t.stripe.state.captureError = stripeError(402, 'StripeCardError');
+    await rejects(t.payments.captureForConfirmation(order), 'PAYMENT_CAPTURE_FAILED');
+    t.stripe.state.captureError = stripeError(503, 'StripeAPIError');
+    await rejects(t.payments.captureForConfirmation(await t.order()), 'SERVICE_UNAVAILABLE');
+    t.stripe.state.captureError = null;
+    await t.payments.captureForConfirmation(await t.order());
+    assert.deepEqual(t.stripe.calls.filter(c => c.op === 'intents.capture').map(c => c.options.idempotencyKey), [
+      `order-${ORDER}-capture`, `order-${ORDER}-capture-1`, `order-${ORDER}-capture-1`,
+    ]);
+    assert.equal((await t.order()).paymentStatus, 'CAPTURED');
+  });
+
+  test('reembolso rechazado (p. ej. saldo insuficiente): PAYMENT_REFUND_FAILED y el reintento usa otra llave', async () => {
+    const t = setup();
+    const { order } = await authorized(t);
+    await t.payments.captureForConfirmation(order);
+    t.stripe.state.refundError = stripeError(400);
+    await rejects(t.payments.releaseForCancellation(await t.order()), 'PAYMENT_REFUND_FAILED');
+    t.stripe.state.refundError = null;
+    assert.equal((await t.payments.releaseForCancellation(await t.order())).paymentStatus, 'REFUNDED');
+    assert.deepEqual(t.stripe.calls.filter(c => c.op === 'refunds.create').map(c => c.options.idempotencyKey), [
+      `order-${ORDER}-refund`, `order-${ORDER}-refund-1`,
+    ]);
+  });
+});
+
+describe('varias disputas en la misma orden', () => {
+  test('una entrada por disputa; la segunda revierte solo lo que queda de la transferencia', async () => {
+    const t = setup();
+    const { order, pi } = await authorized(t);
+    await t.payments.captureForConfirmation(order);
+    t.stripe.chargeData.set('ch_1', { id: 'ch_1', disputed: true, transfer: 'tr_1', payment_intent: pi.id });
+    t.stripe.transferData.set('tr_1', { id: 'tr_1', amount: 34990, amount_reversed: 0 });
+    await t.payments.handleEvent(t.event('charge.dispute.created', { id: 'dp_1', charge: 'ch_1', payment_intent: pi.id, amount: 30000 }));
+    await t.payments.handleEvent(t.event('charge.dispute.created', { id: 'dp_2', charge: 'ch_1', payment_intent: pi.id, amount: 30000 }));
+    await t.payments.handleEvent(t.event('charge.dispute.created', { id: 'dp_1', charge: 'ch_1', payment_intent: pi.id, amount: 30000 }));
+    const saved = await t.order();
+    assert.deepEqual(saved.payment.disputes.map(d => [d.disputeId, d.reversalAmountCents]), [['dp_1', 30000], ['dp_2', 4990]]);
+    assert.ok(saved.payment.disputes.every(d => /^trr_/.test(d.transferReversalId)));
+    assert.equal(t.stripe.calls.filter(c => c.op === 'transfers.createReversal').length, 2);
+    assert.equal(saved.paymentStatus, 'DISPUTED');
   });
 });

@@ -94,6 +94,21 @@ export async function removeFromCart(userId, ref) {
   await redisClient.hDel(cartKey(userId), field(ref));
 }
 
+// Fija varias partidas en una transacción; cantidad 0 quita la partida (pago con tarjeta
+// autorizado: sale del carrito solo lo que compró la orden, ver cartLinesAfterOrder).
+export async function setCartQuantities(userId, lines) {
+  assertReady();
+  if (!lines.length) return;
+  const key = cartKey(userId);
+  const transaction = redisClient.multi();
+  for (const { ref, quantity } of lines) {
+    if (quantity > 0) transaction.hSet(key, field(ref), quantity);
+    else transaction.hDel(key, field(ref));
+  }
+  transaction.expire(key, CART_TTL);
+  await transaction.exec();
+}
+
 export async function clearCart(userId) {
   assertReady();
   await redisClient.del(cartKey(userId));

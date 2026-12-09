@@ -40,6 +40,9 @@ export const PAYMENT_CURRENCY = 'mxn';
 // una diferencia de reloj con Stripe. El barrido abandona la orden pasado este plazo más la gracia.
 export const CARD_PAYMENT_WINDOW_MS = 31 * 60_000;
 export const PAYMENT_SWEEP_GRACE_MS = 2 * 60_000;
+// Lo mínimo que debe faltar para el plazo al crear la Checkout Session (Stripe exige 30 min desde
+// la llamada, con margen). Si falta menos (p. ej. al reintentar), se amplía el plazo de la orden.
+export const CHECKOUT_MIN_REMAINING_MS = 30 * 60_000 + 30_000;
 // Mínimo de Stripe para un cargo en MXN (10 pesos).
 export const MIN_CARD_AMOUNT_CENTS = 1000;
 
@@ -145,8 +148,10 @@ export function reconcilePayment({ order, intentStatus = null, sessionStatus = n
     }
     case 'ABANDONED':
     case 'CANCELED':
-      // Pagó después de que se abandonó o canceló la orden: se libera esa retención.
-      return intentStatus === 'requires_capture' ? { ...none, cancelIntent: true } : none;
+      // Pagó después de que se abandonó o canceló la orden: se libera esa retención. Si la orden
+      // sigue abierta (se guardó el estado de pago y la cancelación no llegó a escribirse), se
+      // cancela ahora: así un corte a la mitad se repara en el siguiente evento o barrido.
+      return { ...none, cancelIntent: isCancelableIntent(intentStatus), cancelOrder: open };
     case 'AUTHORIZED':
       if (intentStatus === 'succeeded') return { ...none, paymentStatus: 'CAPTURED' };
       // La retención venció (~7 días) o se canceló en Stripe: la orden ya no se puede cobrar.
@@ -236,8 +241,26 @@ export function refundParams(order) {
   };
 }
 
-// Llaves de idempotencia: una por orden y operación.
-export const idempotencyKey = (order, operation) => `order-${String(order._id)}-${operation}`;
+// Llaves de idempotencia: una por orden y operación. Stripe repite durante 24 h la respuesta
+// guardada de una llave, también un rechazo: tras un rechazo definitivo (cobro o reembolso) se
+// cuenta un intento más y el siguiente usa otra llave (attempt > 0). Mismo intento, misma llave.
+export const idempotencyKey = (order, operation, attempt = 0) => `order-${String(order._id)}-${operation}${attempt > 0 ? `-${attempt}` : ''}`;
+
+// ---------- Carrito al autorizarse la tarjeta ----------
+// Solo se quita del carrito lo que compró la orden (por artículo y cantidad): lo que el cliente
+// agregó después (p. ej. un carrito nuevo tras abandonar el pago) se conserva. Devuelve las
+// partidas que cambian, con su cantidad nueva (0 = se quita).
+const lineKey = ({ productId, packageId }) => (packageId ? `k:${String(packageId)}` : `p:${String(productId)}`);
+export function cartLinesAfterOrder(cartLines, orderItems) {
+  const bought = new Map();
+  for (const item of orderItems ?? []) bought.set(lineKey(item), (bought.get(lineKey(item)) ?? 0) + item.quantity);
+  return (cartLines ?? [])
+    .filter(line => bought.has(lineKey(line)))
+    .map(line => ({
+      ref: line.packageId ? { packageId: String(line.packageId) } : { productId: String(line.productId) },
+      quantity: Math.max(0, line.quantity - bought.get(lineKey(line))),
+    }));
+}
 
 // Id de un campo expandible de Stripe (cadena u objeto).
 export const stripeId = value => (value == null ? null : typeof value === 'string' ? value : value.id ?? null);

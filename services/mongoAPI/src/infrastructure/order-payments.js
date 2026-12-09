@@ -2,12 +2,16 @@
 // PAGO DE ÓRDENES CON TARJETA (Stripe, cargos de destino) — infraestructura (PIC-166)
 //
 //   cardDestination(store)           cuenta conectada lista de la sucursal (o CARD_PAYMENTS_UNAVAILABLE)
+//   checkoutOrder(order, storeName)  al crear (o repetir) la compra: Checkout Session de la orden
+//                                    web; una orden ya muerta sin pagar → ORDER_NOT_AWAITING_PAYMENT
 //   startHostedCheckout(order, name) Checkout Session de la orden (web), idempotente
 //   createPaymentSheet(orderId, ctx) PaymentIntent para PaymentSheet (Android), idempotente
+//   changeStatus(orderId, status,…)  cambio de estado de una orden con tarjeta: dinero y luego estado
 //   captureForConfirmation(order)    cobra la retención al confirmar (PENDING → CONFIRMED)
 //   releaseForCancellation(order)    vence la sesión, libera la retención o reembolsa al cancelar
 //   handleEvent(event)               webhook de pagos: concilia la orden con Stripe
-//   sweepExpired()                   abandona las órdenes sin pagar pasado su plazo
+//   sweepExpired()                   abandona las órdenes sin pagar pasado su plazo y termina las
+//                                    cancelaciones que se cortaron a la mitad
 //   withOrderLock(orderId, work)     lock de Redis por orden para todo lo que mueve dinero
 //
 // Regla: el dinero se mueve primero y el estado de la orden después. Cada operación con Stripe
@@ -23,14 +27,16 @@ import mongoose from 'mongoose';
 import { DomainError, notFoundError } from '../domain/errors.js';
 import { cardPaymentsEnabled, isDefinitiveStripeRejection } from '../domain/payment-account.js';
 import {
-  PAYMENT_STATUS_TIMESTAMP, PAYMENT_SWEEP_GRACE_MS,
+  CARD_PAYMENT_WINDOW_MS, CHECKOUT_MIN_REMAINING_MS, PAYMENT_STATUS_TIMESTAMP, PAYMENT_SWEEP_GRACE_MS,
   assertCapturable, cancellationPlan, captureFailed, cardPaymentsUnavailable, checkoutSessionParams,
   idempotencyKey, isCancelableIntent, notAwaitingPayment, paymentIntentParams, reconcilePayment,
   refundFailed, refundParams, stripeId,
 } from '../domain/order-payment.js';
 import { logStripeError } from './store-payments.js';
 
-const LOCK_TTL_MS = 60_000;
+// Una operación bajo el lock hace a lo más ~5 llamadas a Stripe de 15 s con un reintento
+// (stripe-client.js): el lock dura más que eso para no vencer a la mitad.
+const LOCK_TTL_MS = 180_000;
 const SWEEP_BATCH = 50;
 export const SYSTEM_CTX = Object.freeze({ currentUser: Object.freeze({ id: 'STRIPE', role: 'SYSTEM' }) });
 
@@ -47,7 +53,7 @@ export function createOrderPayments({
   withLock,
   storeOwnerIds, // Map storeId → [userId] (Neo4j)
   cancelOrder, // (orderId, ctx) → orden cancelada por el sistema (repone stock y turno)
-  clearCart, // (userId) → vacía el carrito
+  removeOrderFromCart, // (userId, items) → quita del carrito lo que compró la orden
   requireAuth,
   forbidden,
   emitEvent,
@@ -76,7 +82,9 @@ export function createOrderPayments({
 
   const reachable = order => configured && (order.payment?.livemode ?? livemode) === livemode;
 
-  const withOrderLock = (orderId, work) => withLock(redisClient, `payments:order:${String(orderId)}`, work, { service: 'PAYMENTS', ttlMs: LOCK_TTL_MS });
+  const withOrderLock = (orderId, work) => withLock(redisClient, `payments:order:${String(orderId)}`, work, {
+    service: 'PAYMENTS', unavailableService: 'PAYMENTS', ttlMs: LOCK_TTL_MS,
+  });
 
   function paymentEvent(order, from, to, ctx = SYSTEM_CTX) {
     if (from === to) return;
@@ -113,17 +121,67 @@ export function createOrderPayments({
     return record.stripeAccountId;
   }
 
-  // Misma llave y mismos parámetros en cada intento (el plazo vive en la orden): un reintento
-  // tras un corte recibe la misma sesión.
-  async function startHostedCheckout(order, storeName) {
-    if (order.payment?.checkoutSessionId) return order;
-    const params = checkoutSessionParams({ order, storeName, destination: order.payment.destination, webUrl: webUrl() });
-    const session = await callStripe('checkout.sessions.create', () => stripe.checkout.sessions.create(params, { idempotencyKey: idempotencyKey(order, 'checkout-session') }));
-    return (await Order.findOneAndUpdate(
-      { _id: order._id },
-      { $set: { 'payment.checkoutSessionId': session.id, 'payment.checkoutUrl': session.url } },
-      { returnDocument: 'after' },
-    )) ?? order;
+  // Bajo el lock de la orden. Mismos parámetros y misma llave en cada intento mientras el plazo
+  // guardado alcance (Stripe pide 30 min desde la llamada): un reintento tras un corte recibe la
+  // misma sesión. Si ya no alcanza, se amplía el plazo de la orden (y su apartado) desde ahora y
+  // se usa la llave del intento siguiente (los parámetros cambian). Con `abandonOnFailure`, si
+  // Stripe no crea la sesión la orden se abandona y se cancela (repone stock y turno) antes de
+  // responder el error; si la cancelación falla, el barrido la termina. Un lock ocupado (otra
+  // petición creando la sesión) no abandona nada. `storeName`: texto o () → texto.
+  async function startHostedCheckout(order, storeName, { abandonOnFailure = false } = {}) {
+    return withOrderLock(order._id, async () => {
+      let current = (await Order.findById(order._id)) ?? order;
+      if (current.payment?.checkoutSessionId || current.paymentStatus !== 'REQUIRES_PAYMENT' || current.status !== 'PENDING') return current;
+      try {
+        requireStripe();
+        if (new Date(current.payment.expiresAt).getTime() - now().getTime() < CHECKOUT_MIN_REMAINING_MS) {
+          current = (await Order.findOneAndUpdate(
+            { _id: current._id, paymentStatus: 'REQUIRES_PAYMENT', 'payment.checkoutSessionId': null },
+            { $set: { 'payment.expiresAt': new Date(now().getTime() + CARD_PAYMENT_WINDOW_MS) }, $inc: { 'payment.sessionAttempt': 1 } },
+            { returnDocument: 'after' },
+          )) ?? current;
+        }
+        const attempt = current.payment.sessionAttempt ?? 0;
+        const name = typeof storeName === 'function' ? await storeName() : storeName;
+        const params = checkoutSessionParams({ order: current, storeName: name, destination: current.payment.destination, webUrl: webUrl() });
+        const session = await callStripe('checkout.sessions.create', () => stripe.checkout.sessions.create(params, {
+          idempotencyKey: idempotencyKey(current, 'checkout-session', attempt),
+        }));
+        return (await Order.findOneAndUpdate(
+          { _id: current._id },
+          { $set: { 'payment.checkoutSessionId': session.id, 'payment.checkoutUrl': session.url } },
+          { returnDocument: 'after' },
+        )) ?? current;
+      } catch (error) {
+        if (abandonOnFailure) await abandonWithoutSession(current);
+        throw error;
+      }
+    });
+  }
+
+  async function abandonWithoutSession(order) {
+    try {
+      const abandoned = await setPaymentStatus(order, 'ABANDONED');
+      if (abandoned.paymentStatus === 'ABANDONED') await cancelOrder(order._id, SYSTEM_CTX);
+    } catch (cancelError) {
+      logger.error(`⚠️  No se pudo cancelar la orden ${order.number} sin sesión de pago (${cancelError?.extensions?.code ?? cancelError?.name ?? 'error'}); el barrido la termina.`);
+    }
+  }
+
+  // Una orden con tarjeta que ya no se puede pagar (abandonada, cancelada antes de pagar o fuera de
+  // plazo): repetir su compra con la misma idempotencyKey no la devuelve como si nada.
+  const deadUnpaid = order => order.paymentStatus === 'ABANDONED'
+    || (order.paymentStatus === 'REQUIRES_PAYMENT' && (order.status !== 'PENDING' || now() >= new Date(order.payment?.expiresAt ?? 0)));
+
+  // Al crear la orden con tarjeta o al repetir su compra (misma idempotencyKey). Web sin sesión
+  // (recién creada o tras un corte): la crea, y si Stripe no la crea la orden se abandona y se
+  // cancela (SERVICE_UNAVAILABLE PAYMENTS). Muerta sin pagar: ORDER_NOT_AWAITING_PAYMENT, para que
+  // el cliente compre con otra llave.
+  async function checkoutOrder(order, storeName) {
+    if (!order || order.paymentMethod !== 'CARD') return order;
+    if (deadUnpaid(order)) throw notAwaitingPayment(order);
+    if (order.payment?.flow !== 'HOSTED_CHECKOUT' || order.payment.checkoutSessionId || order.paymentStatus !== 'REQUIRES_PAYMENT') return order;
+    return startHostedCheckout(order, storeName, { abandonOnFailure: true });
   }
 
   // PaymentSheet: solo el cliente de la orden, mientras siga sin pagar y en plazo.
@@ -199,21 +257,40 @@ export function createOrderPayments({
     order = await setPaymentStatus(order, decision.paymentStatus, extra);
     if (decision.cancelOrder) order = (await cancelOrder(order._id, SYSTEM_CTX)) ?? order;
 
-    // Autorizada: la orden ya es visible a la sucursal; el carrito se vacía una sola vez.
+    // Autorizada: la orden ya es visible a la sucursal y sus artículos salen del carrito, una sola
+    // vez: primero se marca (condicional) y luego se quitan; si eso falla, quedan en el carrito
+    // (nunca se quitan dos veces).
     if (['AUTHORIZED', 'CAPTURED'].includes(order.paymentStatus) && order.payment?.fromCart && !order.payment.cartClearedAt) {
-      await clearCart(order.userId);
-      order = (await Order.findOneAndUpdate({ _id: order._id }, { $set: { 'payment.cartClearedAt': now() } }, { returnDocument: 'after' })) ?? order;
+      const claimed = await Order.findOneAndUpdate(
+        { _id: order._id, 'payment.cartClearedAt': null },
+        { $set: { 'payment.cartClearedAt': now() } },
+        { returnDocument: 'after' },
+      );
+      if (claimed) {
+        order = claimed;
+        try {
+          await removeOrderFromCart(order.userId, order.items);
+        } catch (error) {
+          logger.warn(`⚠️  La orden ${order.number} se autorizó pero sus artículos no se quitaron del carrito (${error?.extensions?.code ?? error?.name ?? 'error'}).`);
+        }
+      }
     }
     return order;
   }
 
   // Disputa: la orden se marca y se recupera de la sucursal lo disputado (reversa de la
-  // transferencia; la plataforma asume las pérdidas, así que Stripe no lo hace solo). El monto se
-  // guarda antes de llamar a Stripe: un reintento envía la misma petición con la misma llave.
+  // transferencia; la plataforma asume las pérdidas, así que Stripe no lo hace solo). Una entrada
+  // por disputa en payment.disputes; el monto se guarda antes de llamar a Stripe, así que un
+  // reintento envía la misma petición con la misma llave. Una disputa ganada NO se vuelve a
+  // transferir a la sucursal: es un paso manual.
   async function handleDisputeLocked(order, dispute) {
-    if (order.payment?.disputeId === dispute.id && order.payment.transferReversalId) return order;
+    const plain = d => (typeof d?.toObject === 'function' ? d.toObject() : { ...d });
+    const disputes = (order.payment?.disputes ?? []).map(plain);
     let current = order;
-    if (current.payment?.disputeId !== dispute.id) {
+    let entry = disputes.find(d => d.disputeId === dispute.id);
+    if (entry?.transferReversalId) return order;
+    if (!entry) {
+      if (disputes.length) logger.warn(`⚠️  Otra disputa (${disputes.length + 1}) en la orden ${order.number}: se revierte solo lo que queda de la transferencia.`);
       const charge = await callStripe('charges.retrieve', () => stripe.charges.retrieve(stripeId(dispute.charge)));
       const transferId = stripeId(charge.transfer);
       let amount = 0;
@@ -221,23 +298,25 @@ export function createOrderPayments({
         const transfer = await callStripe('transfers.retrieve', () => stripe.transfers.retrieve(transferId));
         amount = Math.max(0, Math.min(dispute.amount, transfer.amount - (transfer.amount_reversed ?? 0)));
       }
+      entry = { disputeId: dispute.id, transferId, reversalAmountCents: amount, transferReversalId: null, createdAt: now() };
       current = (await Order.findOneAndUpdate(
         { _id: current._id },
-        { $set: { 'payment.disputeId': dispute.id, 'payment.transferId': transferId, 'payment.reversalAmountCents': amount } },
+        { $set: { 'payment.disputes': [...disputes, entry] } },
         { returnDocument: 'after' },
       )) ?? current;
     }
-    const { transferId, reversalAmountCents } = current.payment;
     let reversalId = null;
-    if (transferId && reversalAmountCents > 0) {
+    if (entry.transferId && entry.reversalAmountCents > 0) {
       const reversal = await callStripe('transfers.createReversal', () => stripe.transfers.createReversal(
-        transferId,
-        { amount: reversalAmountCents, metadata: { orderId: String(current._id), disputeId: dispute.id } },
+        entry.transferId,
+        { amount: entry.reversalAmountCents, metadata: { orderId: String(current._id), disputeId: dispute.id } },
         { idempotencyKey: idempotencyKey(current, `dispute-${dispute.id}-reversal`) },
       ));
       reversalId = reversal.id;
     }
-    return setPaymentStatus(current, 'DISPUTED', { 'payment.transferReversalId': reversalId ?? 'NONE' });
+    const updated = (current.payment?.disputes ?? []).map(plain)
+      .map(d => (d.disputeId === dispute.id ? { ...d, transferReversalId: reversalId ?? 'NONE' } : d));
+    return setPaymentStatus(current, 'DISPUTED', { 'payment.disputes': updated });
   }
 
   // ---------- Webhook ----------
@@ -269,18 +348,22 @@ export function createOrderPayments({
     requireStripe();
     const intentId = order.payment?.paymentIntentId;
     if (!intentId) throw paymentsUnavailable(); // autorizada siempre tiene PaymentIntent
+    const attempt = order.payment.captureAttempt ?? 0;
     let intent = await callStripe(
       'paymentIntents.capture',
-      () => stripe.paymentIntents.capture(intentId, {}, { idempotencyKey: idempotencyKey(order, 'capture') }),
+      () => stripe.paymentIntents.capture(intentId, {}, { idempotencyKey: idempotencyKey(order, 'capture', attempt) }),
       { rejection: () => null },
     );
     // Rechazado: se relee para saber si ya estaba cobrado o si la retención ya no existe.
-    if (!intent) intent = await callStripe('paymentIntents.retrieve', () => stripe.paymentIntents.retrieve(intentId));
+    const rejected = !intent;
+    if (rejected) intent = await callStripe('paymentIntents.retrieve', () => stripe.paymentIntents.retrieve(intentId));
     if (intent.status === 'succeeded') return setPaymentStatus(order, 'CAPTURED', { 'payment.chargeId': stripeId(intent.latest_charge) });
     if (intent.status === 'canceled') {
       await reconcileLocked(order._id, { windowCheck: false }); // cancela la orden y repone el stock
       throw captureFailed(order, 'AUTHORIZATION_EXPIRED');
     }
+    // El siguiente intento usa otra llave (Stripe repetiría este rechazo 24 h).
+    if (rejected) await Order.updateOne({ _id: order._id }, { $inc: { 'payment.captureAttempt': 1 } });
     throw captureFailed(order, 'DECLINED');
   }
 
@@ -316,11 +399,20 @@ export function createOrderPayments({
     throw refundFailed(order);
   }
 
+  // Rechazo definitivo (p. ej. saldo insuficiente en la cuenta de la sucursal): PAYMENT_REFUND_FAILED
+  // y el siguiente intento usa otra llave (Stripe repetiría este rechazo 24 h).
   async function refund(order) {
     requireStripe();
-    await callStripe('refunds.create', () => stripe.refunds.create(refundParams(order), { idempotencyKey: idempotencyKey(order, 'refund') }), {
-      rejection: () => { throw refundFailed(order); },
-    });
+    const attempt = order.payment?.refundAttempt ?? 0;
+    const refunded = await callStripe(
+      'refunds.create',
+      () => stripe.refunds.create(refundParams(order), { idempotencyKey: idempotencyKey(order, 'refund', attempt) }),
+      { rejection: () => null },
+    );
+    if (!refunded) {
+      await Order.updateOne({ _id: order._id }, { $inc: { 'payment.refundAttempt': 1 } });
+      throw refundFailed(order);
+    }
     return true;
   }
 
@@ -335,6 +427,22 @@ export function createOrderPayments({
     return setPaymentStatus(order, next, {}, ctx);
   }
 
+  // Cambio de estado de una orden con tarjeta, bajo el lock de la orden: relee, valida (check),
+  // mueve el dinero (confirmar cobra; cancelar libera o reembolsa) y solo después escribe el
+  // estado (apply). Ninguna otra transición cae entre el dinero y el estado; si Stripe falla, el
+  // estado no cambia.
+  async function changeStatus(orderId, status, ctx, { check, apply }) {
+    return withOrderLock(orderId, async () => {
+      let current = mongoose.isValidObjectId(orderId) ? await Order.findById(orderId) : null;
+      if (!current) throw notFoundError('ORDER', orderId);
+      if (status === 'CONFIRMED' || status === 'CANCELLED') {
+        check(current);
+        current = status === 'CONFIRMED' ? await captureForConfirmation(current) : await releaseForCancellation(current, ctx);
+      }
+      return apply(current);
+    });
+  }
+
   // ---------- Barrido: órdenes con tarjeta sin pagar pasado su plazo (webhook perdido o servicio dormido) ----------
   let sweeping = false;
   async function sweepExpired() {
@@ -345,7 +453,10 @@ export function createOrderPayments({
       const cutoff = new Date(now().getTime() - PAYMENT_SWEEP_GRACE_MS);
       const stale = await Order.find({ paymentMethod: 'CARD', paymentStatus: 'REQUIRES_PAYMENT', 'payment.expiresAt': { $lte: cutoff } })
         .select('_id').limit(SWEEP_BATCH).lean();
-      for (const { _id } of stale) {
+      // Pago abandonado o liberado con la orden aún abierta: la cancelación se cortó a la mitad.
+      const stuck = await Order.find({ paymentMethod: 'CARD', paymentStatus: { $in: ['ABANDONED', 'CANCELED'] }, status: { $nin: ['CANCELLED', 'DELIVERED'] } })
+        .select('_id').limit(SWEEP_BATCH).lean();
+      for (const { _id } of [...stale, ...stuck]) {
         try {
           await withOrderLock(_id, () => reconcileLocked(_id));
           handled += 1;
@@ -372,8 +483,10 @@ export function createOrderPayments({
     storeAcceptsCards,
     withOrderLock,
     cardDestination,
+    checkoutOrder,
     startHostedCheckout,
     createPaymentSheet,
+    changeStatus,
     captureForConfirmation,
     releaseForCancellation,
     handleEvent,

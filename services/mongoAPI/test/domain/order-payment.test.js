@@ -7,7 +7,7 @@ import { DomainError } from '../../src/domain/errors.js';
 import { PERMISSIONS, canViewOrder, orderStatusDenial } from '../../src/domain/access.js';
 import {
   PAYMENT_STATUSES, PAYMENT_EVENT_TYPES, CARD_PAYMENT_WINDOW_MS, MIN_CARD_AMOUNT_CENTS,
-  toCentavos, reconcilePayment, cancellationPlan, assertCapturable, assertCardAmount, isHiddenFromStore,
+  toCentavos, reconcilePayment, cancellationPlan, assertCapturable, assertCardAmount, isHiddenFromStore, cartLinesAfterOrder,
   checkoutSessionParams, paymentIntentParams, refundParams, idempotencyKey, stripeId,
 } from '../../src/domain/order-payment.js';
 
@@ -74,6 +74,17 @@ describe('reconcilePayment: la orden según Stripe', () => {
       reconcilePayment({ order: pending('REQUIRES_PAYMENT', 'CANCELLED'), intentStatus: 'requires_capture', sessionStatus: 'complete' }),
       { paymentStatus: 'ABANDONED', cancelOrder: false, cancelIntent: true, expireSession: false },
     );
+  });
+
+  test('pago abandonado o liberado con la orden aún abierta (cancelación cortada): se cancela ahora', () => {
+    for (const paymentStatus of ['ABANDONED', 'CANCELED']) {
+      for (const status of ['PENDING', 'CONFIRMED']) {
+        assert.deepEqual(reconcilePayment({ order: pending(paymentStatus, status), intentStatus: 'canceled' }), { ...none, cancelOrder: true }, `${paymentStatus}/${status}`);
+        assert.deepEqual(reconcilePayment({ order: pending(paymentStatus, status), intentStatus: null }), { ...none, cancelOrder: true });
+      }
+      // Y si quedó un PaymentIntent que aún se puede pagar o cobrar, también se cancela.
+      assert.deepEqual(reconcilePayment({ order: pending(paymentStatus), intentStatus: 'requires_payment_method' }), { ...none, cancelOrder: true, cancelIntent: true });
+    }
   });
 
   test('autorizada: la retención venció o se canceló en Stripe → CANCELED y se cancela la orden', () => {
@@ -169,8 +180,10 @@ describe('parámetros para Stripe', () => {
     });
   });
 
-  test('llave de idempotencia por orden y operación; ids expandibles', () => {
+  test('llave de idempotencia por orden, operación e intento; ids expandibles', () => {
     assert.equal(idempotencyKey(order, 'capture'), 'order-o1-capture');
+    assert.equal(idempotencyKey(order, 'capture', 0), 'order-o1-capture');
+    assert.equal(idempotencyKey(order, 'refund', 2), 'order-o1-refund-2');
     assert.equal(stripeId('pi_1'), 'pi_1');
     assert.equal(stripeId({ id: 'ch_1' }), 'ch_1');
     assert.equal(stripeId(null), null);
@@ -208,5 +221,32 @@ describe('una orden sin pagar solo la ve (y la mueve) su cliente', () => {
       assert.equal(canViewOrder(staff, order(paymentStatus)), true, String(paymentStatus));
       assert.equal(orderStatusDenial(staff, order(paymentStatus), 'CONFIRMED'), null, String(paymentStatus));
     }
+  });
+});
+
+describe('carrito al autorizarse la tarjeta: solo lo que compró la orden', () => {
+  test('resta por artículo y cantidad; lo que llegó después se queda; 0 quita la partida', () => {
+    const cart = [
+      { productId: 'p1', quantity: 2 }, // lo de la orden
+      { productId: 'p2', quantity: 5 }, // la orden compró 2: quedan 3
+      { packageId: 'k1', quantity: 1 }, // paquete de la orden
+      { productId: 'p9', quantity: 4 }, // carrito nuevo: no se toca
+    ];
+    const items = [
+      { productId: { toString: () => 'p1' }, quantity: 2 }, // ObjectId en la orden
+      { productId: 'p2', quantity: 2 },
+      { packageId: 'k1', quantity: 3 }, // más de lo que hay: se quita
+      { productId: 'p7', quantity: 1 }, // ya no está en el carrito
+    ];
+    assert.deepEqual(cartLinesAfterOrder(cart, items), [
+      { ref: { productId: 'p1' }, quantity: 0 },
+      { ref: { productId: 'p2' }, quantity: 3 },
+      { ref: { packageId: 'k1' }, quantity: 0 },
+    ]);
+  });
+
+  test('un producto y un paquete con el mismo id no se confunden; carrito vacío: nada', () => {
+    assert.deepEqual(cartLinesAfterOrder([{ productId: 'x', quantity: 1 }], [{ packageId: 'x', quantity: 1 }]), []);
+    assert.deepEqual(cartLinesAfterOrder([], [{ productId: 'p1', quantity: 1 }]), []);
   });
 });
