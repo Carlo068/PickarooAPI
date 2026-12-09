@@ -44,10 +44,11 @@ import { isNeo4jReady } from './infrastructure/neo4j.js';
 import * as rbac from './infrastructure/rbac-graph.js';
 import { rbacService } from './infrastructure/rbac.service.js';
 import { emitEvent, requestInfo, CATEGORIES } from './infrastructure/events.js';
-import { loginFailedEvent, loginSuccessEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH } from './infrastructure/security-events.js';
+import { loginFailedEvent, loginRateLimitedEvent, loginSuccessEvent, roleChangedEvent, storeOwnerChangedEvent, MAX_EMAIL_LENGTH } from './infrastructure/security-events.js';
 import { DEFAULT_ROLE, PERMISSIONS, hasPermission, isRole, storeStaffDenial } from './domain/access.js';
 import { assertAnotherActiveAdminRemains, assertMayDeactivateAccount, transitionAccountActive } from './domain/account-lifecycle.js';
 import { DomainError } from './domain/errors.js';
+import { consumeLoginAttempt, loginRateLimitConfig, rateLimitUnavailable, refundLoginAttempt } from './domain/login-rate-limit.js';
 import {
   refreshTtlSeconds, refreshGraceSeconds, generateRefreshToken, hashRefreshToken, isWellFormedRefreshToken,
   newRefreshRecord, parseRefreshRecord, isRefreshRecordLive, parseSpentMarker,
@@ -306,8 +307,27 @@ export async function revokeUserSessions(redisClient, userId) {
 
 // ---------- Resolvers ----------
 // `emit` (por omisión emitEvent) permite a las pruebas capturar los eventos de login.
-export const createAuthResolvers = (redisClient, emit = emitEvent) => {
+// `loginRateLimit`: límites de intentos de login (por omisión los de LOGIN_RATE_LIMIT_*).
+export const createAuthResolvers = (redisClient, emit = emitEvent, { loginRateLimit = loginRateLimitConfig() } = {}) => {
   const refreshStore = refreshStoreOf(redisClient);
+
+  // Reserva el intento antes de buscar la cuenta o verificar la contraseña (domain/login-rate-limit.js).
+  // Agotado: RATE_LIMITED con retryAfterSeconds, igual para un correo registrado o no. Redis con
+  // error: SERVICE_UNAVAILABLE (RATE_LIMIT), falla cerrado como los demás límites de autenticación.
+  async function reserveLoginAttempt(email, ctx) {
+    let attempt;
+    try {
+      attempt = await consumeLoginAttempt(redisClient, { ip: String(ctx.ip || 'unknown').slice(0, 256), email }, loginRateLimit);
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw rateLimitUnavailable();
+    }
+    if (!attempt.allowed) {
+      emit(loginRateLimitedEvent({ scope: attempt.scope }), ctx);
+      throw authError('Demasiados intentos de inicio de sesión. Intenta de nuevo más tarde.', 'RATE_LIMITED', { retryAfterSeconds: attempt.retryAfterSeconds });
+    }
+    return attempt.keys;
+  }
 
   // Mismo error para token desconocido, vencido, revocado o de una cuenta desactivada;
   // el motivo real queda en la bitácora.
@@ -480,6 +500,7 @@ export const createAuthResolvers = (redisClient, emit = emitEvent) => {
           emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
+        const attemptKeys = await reserveLoginAttempt(email, ctx);
         const candidate = await User.findOne({ email }).select('_id');
         if (!candidate) {
           verifyPassword(input.password, undefined); // mismo trabajo de contraseña para correos inexistentes
@@ -514,7 +535,10 @@ export const createAuthResolvers = (redisClient, emit = emitEvent) => {
             throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
           }
 
-          return openUserSession(redisClient, user, ctx);
+          const session = await openUserSession(redisClient, user, ctx);
+          // Un login correcto no cuenta contra el límite. Si la devolución falla, el intento queda contado.
+          await refundLoginAttempt(redisClient, attemptKeys).catch(() => console.warn('No se pudo devolver un intento de login al límite.'));
+          return session;
         });
       },
 

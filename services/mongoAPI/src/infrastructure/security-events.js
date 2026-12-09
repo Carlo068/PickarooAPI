@@ -31,6 +31,16 @@ export function loginFailedEvent({ user, valid, email, unverified = false }) {
   };
 }
 
+// Login rechazado por el límite de intentos (PIC-156). Sin el correo ni su hash: mismo evento para un
+// correo registrado o no. `scope` dice qué contador se agotó ('ip', 'email' o ambos).
+export function loginRateLimitedEvent({ scope }) {
+  return {
+    type: 'LOGIN_RATE_LIMITED', category: CATEGORIES.SECURITY, success: false,
+    reason: 'Demasiados intentos de inicio de sesión',
+    metadata: { scope: [...scope] },
+  };
+}
+
 export function loginSuccessEvent({ userId, access, jti, familyId }) {
   return {
     type: 'LOGIN_SUCCESS', category: CATEGORIES.SECURITY, actorId: userId, actorRole: access.role,

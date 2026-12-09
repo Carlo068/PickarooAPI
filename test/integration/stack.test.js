@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeEnvironmentValue, createLineBuffer, integrationRequired, loadConfig, redactor, streamingRedactor } from './stack.js';
+import { childEnv, composeEnvironmentValue, createLineBuffer, integrationRequired, loadConfig, redactor, streamingRedactor } from './stack.js';
 
 const compose = readFileSync(new URL('../../docker-compose.yml', import.meta.url), 'utf8');
 
@@ -52,5 +52,18 @@ describe('integration harness configuration and redaction', () => {
     buffer.write(' hacia ScyllaDB.\n');
     buffer.flush();
     assert.deepEqual(lines, ['📥 Consumiendo la cola "pickaroo.events.it" hacia ScyllaDB.']);
+  });
+
+  test('pins the login rate limits of the test API over the developer environment', () => {
+    const previous = process.env.LOGIN_RATE_LIMIT_EMAIL_MAX;
+    process.env.LOGIN_RATE_LIMIT_EMAIL_MAX = '1';
+    try {
+      const env = childEnv(loadConfig());
+      assert.equal(env.LOGIN_RATE_LIMIT_EMAIL_MAX, '3');
+      assert.equal(env.LOGIN_RATE_LIMIT_IP_MAX, '20');
+    } finally {
+      if (previous === undefined) delete process.env.LOGIN_RATE_LIMIT_EMAIL_MAX;
+      else process.env.LOGIN_RATE_LIMIT_EMAIL_MAX = previous;
+    }
   });
 });

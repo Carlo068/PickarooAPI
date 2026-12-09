@@ -7,7 +7,8 @@ import { User } from '../../src/infrastructure/models/index.js';
 import { hashPassword } from '../../src/infrastructure/passwords.js';
 import { loginFailedEvent } from '../../src/infrastructure/security-events.js';
 
-const redisWith = flagged => ({ isReady: true, eval: async () => 1, get: async key => (flagged && String(key).endsWith(':inactive') ? '1' : null) });
+// eval: el límite de intentos (llaves auth-login:*) siempre permite; el lock siempre se obtiene.
+const redisWith = flagged => ({ isReady: true, eval: async (_, { keys }) => (String(keys[0]).startsWith('auth-login:') ? [0, 0] : 1), get: async key => (flagged && String(key).endsWith(':inactive') ? '1' : null) });
 const PASSWORD = 'UnaClaveLarga123';
 const record = overrides => ({ _id: 'u1', role: 'CUSTOMER', isActive: true, emailVerified: false, passwordHash: hashPassword(PASSWORD), ...overrides });
 
