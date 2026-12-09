@@ -11,6 +11,15 @@
 //     rol: su invitación le sumará el rol y las sucursales al aceptarla (PIC-149);
 //   · una invitación por empleado (y la del OWNER), 7 días, con su correo.
 //
+// "Ya tiene cuenta" solo vale para una cuenta con el correo VERIFICADO y activa. Una sin
+// verificar con ese correo (registerCustomer de cualquiera, con su propia contraseña) se borra
+// antes de crear la cuenta nueva o la invitación: nunca pudo iniciar sesión (login exige el
+// correo verificado), así que no tiene sesiones ni datos, y borrarla garantiza que esa
+// contraseña no sirva para entrar como OWNER o empleado. Una verificada pero desactivada
+// detiene la aprobación (EMAIL_ALREADY_REGISTERED): un administrador decide qué hacer con ella.
+// PIC-149: aceptar una invitación debe confiar en el token y en que el correo coincida, nunca
+// en invitation.userId (puede apuntar a una cuenta que ya no existe o que cambió).
+//
 // Todo o nada en lo posible, e idempotente:
 //   1. Reclamo: IN_REVIEW → APPROVED en una escritura condicionada a la revisión leída, con el
 //      registro `approval` que fija los ids de las sucursales y del OWNER. Un reintento crea
@@ -33,6 +42,18 @@ import { storeApplicationApprovedEvent, storeProvisionedEvent } from './security
 
 const busyError = () => new DomainError('La solicitud cambió mientras se aprobaba; inténtalo de nuevo.', 'SERVICE_UNAVAILABLE', { service: 'STORE_APPLICATION' });
 
+// Lecturas lean: sin el campo vale el valor por omisión del esquema (verificado y activa).
+const isUnverified = user => user.emailVerified === false;
+const isInactive = user => user.isActive === false;
+
+const employeeEmails = app => (app.employees ?? []).map(e => e.email).filter(Boolean);
+
+function inactiveAccountError(app, email) {
+  const index = (app.employees ?? []).findIndex(e => e.email === email);
+  const field = email === app.applicantEmail || index < 0 ? 'legalRepresentative.email' : `employees[${index}].email`;
+  return new DomainError('Ese correo pertenece a una cuenta desactivada; reactívala o cambia el correo antes de aprobar.', 'EMAIL_ALREADY_REGISTERED', { field });
+}
+
 /** Builds the approval provisioning (claim, MongoDB, Neo4j, completion and invitation e-mails). */
 export function createStoreApplicationProvisioning({
   StoreApplication, Store, User, StoreInvitation, graph, withTransaction, invitations, emitEvent, newId, clock = () => new Date(),
@@ -50,11 +71,34 @@ export function createStoreApplicationProvisioning({
     }
   }
 
+  // Cuentas verificadas y activas por correo (representante y empleados). Una desactivada
+  // detiene la aprobación; las sin verificar no cuentan (las borra discardUnverified).
+  async function trustedAccounts(app, session) {
+    const emails = [...new Set([app.applicantEmail, ...employeeEmails(app)])];
+    const users = await User.find({ email: { $in: emails } }, { email: 1, emailVerified: 1, isActive: 1 }, { ...optsOf(session), lean: true });
+    const trusted = new Map();
+    for (const user of users) {
+      if (isUnverified(user)) continue;
+      if (isInactive(user)) throw inactiveAccountError(app, user.email);
+      trusted.set(user.email, user._id);
+    }
+    return trusted;
+  }
+
+  // Borra las cuentas sin verificar con esos correos (ver la cabecera).
+  async function discardUnverified(emails, session) {
+    if (emails.length) await User.deleteMany({ email: { $in: emails }, emailVerified: false }, optsOf(session));
+  }
+
   // Paso 2. `app` ya está APPROVED con su `approval`; lo actualiza en memoria.
   async function mongoPhase(app, session, now) {
     const opts = optsOf(session);
     const approval = { ...app.approval };
     for (const doc of storeDocumentsFor(app, approval.storeIds)) await createOnce(Store, { _id: doc._id }, doc, session);
+
+    const emails = employeeEmails(app);
+    const accounts = await trustedAccounts(app, session);
+    await discardUnverified([app.applicantEmail, ...emails], session);
 
     if (!approval.ownerExistingAccount) {
       const owner = await User.findOne({ _id: approval.ownerUserId }, { _id: 1 }, { ...opts, lean: true });
@@ -66,18 +110,19 @@ export function createStoreApplicationProvisioning({
         } catch (error) {
           if (error?.code !== 11000) throw error;
           if (session) throw busyError(); // alguien se registró con ese correo en medio: se reintenta desde IN_REVIEW
-          const other = await User.findOne({ email: app.applicantEmail }, { _id: 1 }, { lean: true });
+          const other = await User.findOne({ email: app.applicantEmail }, { _id: 1, emailVerified: 1, isActive: 1 }, { lean: true });
           if (!other) throw error;
-          approval.ownerUserId = other._id;
-          approval.ownerExistingAccount = true;
+          // Si es el mismo id, otra aprobación simultánea acaba de crear este OWNER: nada cambia.
+          if (String(other._id) !== String(approval.ownerUserId)) {
+            if (isUnverified(other)) throw busyError(); // registro sin verificar en medio: el reintento lo borra
+            if (isInactive(other)) throw inactiveAccountError(app, app.applicantEmail);
+            approval.ownerUserId = other._id;
+            approval.ownerExistingAccount = true;
+          }
         }
       }
     }
 
-    const emails = (app.employees ?? []).map(e => e.email).filter(Boolean);
-    const accounts = new Map(emails.length
-      ? (await User.find({ email: { $in: emails } }, { email: 1 }, { ...opts, lean: true })).map(u => [u.email, u._id])
-      : []);
     const plan = invitationPlan(app, { ...approval, accounts, now });
     for (const invitation of plan) {
       await createOnce(StoreInvitation, { applicationId: app._id, email: invitation.email }, invitation, session);
@@ -144,13 +189,14 @@ export function createStoreApplicationProvisioning({
    */
   async function approve(app, actor, ctx) {
     const now = clock();
-    const existingOwner = await User.findOne({ email: app.applicantEmail }, { _id: 1 }, { lean: true });
+    // Antes del reclamo, para que una cuenta desactivada no deje nada escrito.
+    const existingOwnerId = (await trustedAccounts(app, null)).get(app.applicantEmail);
     const approval = {
       actorId: actor.id,
       startedAt: now,
       storeIds: (app.branches ?? []).map(() => newId()),
-      ownerUserId: existingOwner?._id ?? newId(),
-      ownerExistingAccount: Boolean(existingOwner),
+      ownerUserId: existingOwnerId ?? newId(),
+      ownerExistingAccount: Boolean(existingOwnerId),
       mongoCompletedAt: null,
       graphSyncedAt: null,
       completedAt: null,

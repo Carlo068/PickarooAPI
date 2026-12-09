@@ -2,7 +2,8 @@
 // permisos (sin sesión UNAUTHENTICATED, sin permiso FORBIDDEN), cola con búsqueda escapada,
 // detalle enmascarado, transiciones, correos al solicitante, URL de documentos (relee la
 // solicitud y deja el registro de acceso), aprobación idempotente y reanudable (con y sin
-// transacción), cuentas existentes y fallos de correo con su reenvío.
+// transacción), cuentas existentes (solo verificadas y activas), aprobaciones simultáneas y
+// fallos de correo con su reenvío.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { requirePermission } from '../../src/auth.js';
@@ -14,6 +15,7 @@ import { createStoreApplicationProvisioning } from '../../src/infrastructure/sto
 import { createStoreInvitationDelivery } from '../../src/infrastructure/store-application-invitations.js';
 import { createStoreApplicationDocumentAccess } from '../../src/infrastructure/store-application-document-access.js';
 import { buildChangesRequestedEmail, buildInvitationEmail, buildRejectedEmail } from '../../src/infrastructure/store-application-review-email-templates.js';
+import { hashPassword, verifyPassword } from '../../src/infrastructure/passwords.js';
 import { memoryCollection } from '../support/memory-collection.js';
 import { APPLICANT_EMAIL, NOW, uploadedDocuments } from '../support/store-application-fixture.js';
 
@@ -514,6 +516,100 @@ describe('aprobación y alta de la tienda', () => {
     const ritaInvitation = f.StoreInvitation.docs.find(i => i.email === 'rita@frutas.test');
     assert.deepEqual([ritaInvitation.existingAccount, ritaInvitation.userId], [true, rita._id]);
     assert.match(f.sent.find(m => m.to === APPLICANT_EMAIL).text, /sumar a tu cuenta actual/);
+  });
+
+  // registerCustomer de un atacante con el correo de la víctima y su propia contraseña, sin verificar.
+  const unverifiedAccount = async (f, email) => (await f.User.create([{
+    name: 'Atacante', email, role: 'CUSTOMER', emailVerified: false, isActive: true, passwordHash: hashPassword('contraseña-del-atacante'),
+    emailVerificationTokenHash: 'a'.repeat(64), emailVerificationExpiresAt: new Date(NOW.getTime() + 60_000),
+  }]))[0];
+  const oldPasswordWorks = user => verifyPassword('contraseña-del-atacante', user?.passwordHash);
+
+  for (const transactions of [false, true]) {
+    test(`cuenta sin verificar con el correo del OWNER: se borra y se crea la cuenta nueva (${transactions ? 'con' : 'sin'} transacción)`, async () => {
+      const f = await readyFixture({ transactions });
+      const stale = await unverifiedAccount(f, APPLICANT_EMAIL);
+      const { result } = await approveFresh(f);
+      assert.notEqual(result.ownerUserId, String(stale._id), 'no se liga a la cuenta del atacante');
+      assert.equal(await f.User.findById(stale._id), null);
+      const owners = f.User.docs.filter(u => u.email === APPLICANT_EMAIL);
+      assert.equal(owners.length, 1);
+      assert.equal(String(owners[0]._id), result.ownerUserId);
+      assert.deepEqual([owners[0].role, owners[0].emailVerified, owners[0].emailVerificationTokenHash], ['OWNER', true, undefined]);
+      assert.equal(oldPasswordWorks(owners[0]), false, 'la contraseña del atacante ya no autentica');
+      assert.deepEqual(result.notices, []);
+      assert.equal(result.application.approval.ownerExistingAccount, false);
+      const invitation = f.StoreInvitation.docs.find(i => i.kind === 'OWNER');
+      assert.deepEqual([invitation.existingAccount, String(invitation.userId)], [false, result.ownerUserId]);
+      assert.ok(f.graphCalls.some(c => c[0] === 'ensureUser' && c[1] === result.ownerUserId), 'rol OWNER en Neo4j para la cuenta nueva');
+    });
+  }
+
+  test('cuenta sin verificar con el correo de un empleado: se borra y la invitación no se liga a ella', async () => {
+    const f = await readyFixture();
+    const stale = await unverifiedAccount(f, 'rita@frutas.test');
+    const { result } = await approveFresh(f);
+    assert.equal(await f.User.findById(stale._id), null);
+    assert.equal(f.User.docs.some(u => u.email === 'rita@frutas.test'), false, 'la cuenta se crea al aceptar (PIC-149)');
+    const invitation = f.StoreInvitation.docs.find(i => i.email === 'rita@frutas.test');
+    assert.deepEqual([invitation.existingAccount, invitation.userId], [false, null]);
+    assert.deepEqual(result.notices, []);
+  });
+
+  test('cuenta verificada pero desactivada: EMAIL_ALREADY_REGISTERED antes del reclamo, nada creado', async () => {
+    const f = await readyFixture();
+    await f.User.create([{ name: 'Rita', email: 'rita@frutas.test', role: 'CUSTOMER', emailVerified: true, isActive: false }]);
+    const id = await f.inReview();
+    await rejects(f.Mutation.approveStoreApplication(null, { id }, f.admin), 'EMAIL_ALREADY_REGISTERED', ext => assert.equal(ext.field, 'employees[1].email'));
+    assert.equal((await f.StoreApplication.findById(id)).status, 'IN_REVIEW');
+    assert.equal(f.Store.docs.length, 0);
+    assert.equal(f.StoreInvitation.docs.length, 0);
+  });
+
+  test('sin transacción: dos aprobaciones simultáneas crean un solo OWNER, sin marcarlo como cuenta existente', async () => {
+    const f = await readyFixture();
+    const id = await f.inReview();
+    // Las dos llegan a crear el OWNER sin verlo (ninguna lo encontró): una gana y la otra recibe E11000.
+    const original = f.User.create.bind(f.User);
+    let release;
+    const bothArrived = new Promise(resolve => { release = resolve; });
+    let ownerCreates = 0;
+    f.User.create = async (docs, opts) => {
+      if (docs[0]?.email === APPLICANT_EMAIL) {
+        ownerCreates += 1;
+        if (ownerCreates === 2) release();
+        await Promise.race([bothArrived, new Promise(resolve => { setTimeout(resolve, 500); })]);
+      }
+      return original(docs, opts);
+    };
+    const [a, b] = await Promise.all([
+      f.Mutation.approveStoreApplication(null, { id }, f.admin),
+      f.Mutation.approveStoreApplication(null, { id }, f.admin),
+    ]);
+    assert.equal(ownerCreates, 2, 'las dos intentaron crear el OWNER');
+    assert.equal(f.Store.docs.length, 2, 'una sucursal por sucursal de la solicitud');
+    const owners = f.User.docs.filter(u => u.email === APPLICANT_EMAIL);
+    assert.equal(owners.length, 1);
+    const ownerId = String(owners[0]._id);
+    for (const r of [a, b]) {
+      assert.equal(r.ownerUserId, ownerId);
+      assert.deepEqual(r.notices, []);
+      assert.equal(r.application.approval.ownerExistingAccount, false);
+    }
+    const stored = await f.StoreApplication.findById(id);
+    assert.equal(stored.approval.ownerExistingAccount, false);
+    assert.equal(String(stored.approval.ownerUserId), ownerId);
+    assert.equal(f.StoreInvitation.docs.length, 3);
+    const invitation = f.StoreInvitation.docs.find(i => i.kind === 'OWNER');
+    assert.deepEqual([invitation.existingAccount, String(invitation.userId)], [false, ownerId]);
+    const [s0, s1] = stored.approval.storeIds.map(String);
+    const has = call => f.graphCalls.some(c => JSON.stringify(c) === JSON.stringify(call));
+    assert.ok(has(['ensureUser', ownerId, 'OWNER']));
+    for (const s of [s0, s1]) {
+      assert.ok(has(['setStoreOwner', ownerId, s]), `OWNS ${s}`);
+      assert.ok(has(['assignStore', ownerId, s]), `WORKS_AT ${s}`);
+    }
+    assert.equal(f.eventTypes().filter(t => t === 'STORE_PROVISIONED').length, 1);
   });
 
   test('sin transacción: si alguien se registra con el correo en medio, se usa esa cuenta', async () => {

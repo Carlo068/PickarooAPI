@@ -1,6 +1,6 @@
 // Colección en memoria con la parte de la API de Mongoose que usan la revisión y el alta de
 // tiendas (PIC-146): rutas con punto, $in, $ne, $lt, $gt, $exists, $regex, $or; $set, $unset,
-// $inc, $push; find con sort, skip y limit; create con arreglo e índices únicos (E11000).
+// $inc, $push; find con sort, skip y limit; create con arreglo e índices únicos (E11000); deleteMany.
 // Las proyecciones y la sesión se ignoran. `failNext(method)` hace fallar la siguiente llamada.
 
 const clone = value => structuredClone(value);
@@ -140,6 +140,12 @@ export function memoryCollection({ unique = [], defaults = () => ({}), clock = (
       Object.keys(doc).forEach(k => delete doc[k]);
       Object.assign(doc, next, { updatedAt: clock() });
       return { matchedCount: 1, modifiedCount: 1 };
+    },
+    async deleteMany(filter) {
+      maybeFail('deleteMany');
+      const before = docs.length;
+      docs.splice(0, docs.length, ...docs.filter(x => !matches(x, filter)));
+      return { deletedCount: before - docs.length };
     },
   };
 }
