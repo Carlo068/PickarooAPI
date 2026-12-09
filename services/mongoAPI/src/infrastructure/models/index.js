@@ -20,7 +20,10 @@ import { Portfolio } from './portfolio.js';
 import { HomeBanner } from './home-banner.js';
 import { PickupSlot } from './pickup-slot.js';
 import { StoreApplication, StoreApplicationVerification } from './store-application.js';
+import { StorePaymentAccount } from './store-payment-account.js';
 
 export { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, StoreApplication, StoreApplicationVerification };
+export { StorePaymentAccount };
 
 export const models = [User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, StoreApplication, StoreApplicationVerification];
+models.push(StorePaymentAccount);

@@ -70,6 +70,7 @@ import { createStoreApplicationCipher, resolveStoreApplicationKey } from './infr
 import { buildStoreApplicationCodeEmail } from './infrastructure/store-application-email-template.js';
 import { createStoreApplicationStorage } from './infrastructure/store-application-storage.js';
 import { runMigrations } from './infrastructure/migrations.js';
+import { setupPayments } from './infrastructure/payments-setup.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
@@ -798,6 +799,11 @@ const storeApplicationResolvers = createStoreApplicationResolvers({
   emitEvent,
   storage: storeApplicationStorage,
 });
+// Cuenta de pagos de cada sucursal (Stripe Connect). Sin Stripe configurado mongoAPI arranca
+// igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
+const storePaymentResolvers = setupPayments({
+  redisClient, withLock: withRedisLeaseLock, emitEvent, category: CATEGORIES.ADMIN, requireAuth, deny,
+});
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone
 // stock al cancelar). El cambio y su entrada en statusHistory son UNA escritura
@@ -1112,6 +1118,7 @@ const resolvers = {
   Query: {
     ...authResolvers.Query,
     ...storeApplicationResolvers.Query,
+    ...storePaymentResolvers.Query,
 
     categories: () => Category.find().sort({ sortOrder: 1, name: 1 }).exec(),
     category: (_, { id }) => Category.findById(id).exec(),
@@ -1396,6 +1403,7 @@ const resolvers = {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
     ...passwordRecoveryResolvers,
     ...storeApplicationResolvers.Mutation,
+    ...storePaymentResolvers.Mutation,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();
