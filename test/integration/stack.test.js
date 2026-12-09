@@ -60,7 +60,7 @@ describe('integration harness configuration and redaction', () => {
     try {
       const env = childEnv(loadConfig());
       assert.equal(env.LOGIN_RATE_LIMIT_EMAIL_MAX, '3');
-      assert.equal(env.LOGIN_RATE_LIMIT_IP_MAX, '20');
+      assert.equal(env.LOGIN_RATE_LIMIT_IP_MAX, '1000');
     } finally {
       if (previous === undefined) delete process.env.LOGIN_RATE_LIMIT_EMAIL_MAX;
       else process.env.LOGIN_RATE_LIMIT_EMAIL_MAX = previous;

@@ -48,7 +48,7 @@ import { loginFailedEvent, loginRateLimitedEvent, loginSuccessEvent, roleChanged
 import { DEFAULT_ROLE, PERMISSIONS, hasPermission, isRole, storeStaffDenial } from './domain/access.js';
 import { assertAnotherActiveAdminRemains, assertMayDeactivateAccount, transitionAccountActive } from './domain/account-lifecycle.js';
 import { DomainError } from './domain/errors.js';
-import { consumeLoginAttempt, loginRateLimitConfig, rateLimitUnavailable, refundLoginAttempt } from './domain/login-rate-limit.js';
+import { consumeLoginAttempt, loginRateLimitConfig, normalizeLoginEmail, normalizeLoginIp, rateLimitUnavailable, refundLoginAttempt } from './domain/login-rate-limit.js';
 import {
   refreshTtlSeconds, refreshGraceSeconds, generateRefreshToken, hashRefreshToken, isWellFormedRefreshToken,
   newRefreshRecord, parseRefreshRecord, isRefreshRecordLive, parseSpentMarker,
@@ -305,6 +305,18 @@ export async function revokeUserSessions(redisClient, userId) {
   });
 }
 
+// IP del cliente para el límite de login. Sin IP (no debería pasar detrás del Gateway) todas esas
+// peticiones comparten el contador 'unknown'; se avisa como mucho una vez cada 10 minutos, sin datos.
+let unknownIpWarnedAt = 0;
+function loginClientIp(ctx) {
+  if (ctx.ip && ctx.ip !== 'unknown') return normalizeLoginIp(ctx.ip);
+  if (Date.now() - unknownIpWarnedAt > 600_000) {
+    unknownIpWarnedAt = Date.now();
+    console.warn('⚠️  Login sin IP de cliente: esos intentos comparten un solo contador del límite.');
+  }
+  return 'unknown';
+}
+
 // ---------- Resolvers ----------
 // `emit` (por omisión emitEvent) permite a las pruebas capturar los eventos de login.
 // `loginRateLimit`: límites de intentos de login (por omisión los de LOGIN_RATE_LIMIT_*).
@@ -317,7 +329,7 @@ export const createAuthResolvers = (redisClient, emit = emitEvent, { loginRateLi
   async function reserveLoginAttempt(email, ctx) {
     let attempt;
     try {
-      attempt = await consumeLoginAttempt(redisClient, { ip: String(ctx.ip || 'unknown').slice(0, 256), email }, loginRateLimit);
+      attempt = await consumeLoginAttempt(redisClient, { ip: loginClientIp(ctx), email }, loginRateLimit);
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw rateLimitUnavailable();
@@ -328,6 +340,10 @@ export const createAuthResolvers = (redisClient, emit = emitEvent, { loginRateLi
     }
     return attempt.keys;
   }
+
+  // Si la devolución falla, el intento queda contado (nunca cambia la respuesta del login).
+  const releaseLoginAttempt = keys => refundLoginAttempt(redisClient, keys)
+    .catch(() => console.warn('No se pudo devolver un intento de login al límite.'));
 
   // Mismo error para token desconocido, vencido, revocado o de una cuenta desactivada;
   // el motivo real queda en la bitácora.
@@ -489,7 +505,7 @@ export const createAuthResolvers = (redisClient, emit = emitEvent, { loginRateLi
       login: async (_, { input }, ctx) => {
         if (!redisClient.isReady) throw sessionsUnavailable();
 
-        const email = String(input.email ?? '').trim().toLowerCase();
+        const email = normalizeLoginEmail(input.email);
         // Un "correo" de más de 320 caracteres no puede existir: mismo error que cualquier credencial mala,
         // sin buscarlo ni gastar scrypt (y sin que el texto hostil llegue a la bitácora completo).
         if (email.length > MAX_EMAIL_LENGTH) {
@@ -501,45 +517,55 @@ export const createAuthResolvers = (redisClient, emit = emitEvent, { loginRateLi
           throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
         }
         const attemptKeys = await reserveLoginAttempt(email, ctx);
-        const candidate = await User.findOne({ email }).select('_id');
-        if (!candidate) {
-          verifyPassword(input.password, undefined); // mismo trabajo de contraseña para correos inexistentes
-          emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
-          throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
-        }
-        // Login y cierre administrativo comparten un lock por usuario. Así un login
-        // que compitió con la desactivación no puede crear una sesión después de revocarla.
-        return withUserLifecycleLock(redisClient, candidate._id, async () => {
-          const user = await User.findById(candidate._id).select('+passwordHash');
-          try {
-            if (await redisClient.get(passwordResetPendingKey(candidate._id))) throw sessionsUnavailable();
-          } catch (error) {
-            if (error?.extensions?.code === 'SERVICE_UNAVAILABLE') throw error;
-            throw sessionsUnavailable();
+        // El intento reservado queda contado solo si el login falló por las credenciales (contraseña
+        // incorrecta, correo inexistente, cuenta desactivada o sin verificar) o al abrir la sesión, ya
+        // con la contraseña correcta. Un error del servidor antes (lock ocupado, recuperación en curso,
+        // MongoDB o Redis sin responder) no dice nada de la contraseña: se devuelve, igual que un login correcto.
+        let keepCounted = false;
+        const countedFailure = error => { keepCounted = true; return error; };
+        try {
+          const candidate = await User.findOne({ email }).select('_id');
+          if (!candidate) {
+            verifyPassword(input.password, undefined); // mismo trabajo de contraseña para correos inexistentes
+            emit(loginFailedEvent({ user: null, valid: false, email }), ctx);
+            throw countedFailure(authError('Credenciales inválidas.', 'INVALID_CREDENTIALS'));
           }
-          const valid = verifyPassword(input.password, user?.passwordHash);
-          let accountDisabled = false;
-          if (user?.isActive) {
+          // Login y cierre administrativo comparten un lock por usuario. Así un login
+          // que compitió con la desactivación no puede crear una sesión después de revocarla.
+          const session = await withUserLifecycleLock(redisClient, candidate._id, async () => {
+            const user = await User.findById(candidate._id).select('+passwordHash');
             try {
-              accountDisabled = Boolean(await redisClient.get(inactiveUserKey(user._id)));
-            } catch {
+              if (await redisClient.get(passwordResetPendingKey(candidate._id))) throw sessionsUnavailable();
+            } catch (error) {
+              if (error?.extensions?.code === 'SERVICE_UNAVAILABLE') throw error;
               throw sessionsUnavailable();
             }
-          }
-          if (!user || !valid || !user.isActive || accountDisabled || !user.emailVerified) {
-            // Contraseña correcta, cuenta activa pero sin verificar: único caso que se distingue (el cliente
-            // ofrece reenviar el correo). Con contraseña incorrecta no se revela nada: no hay enumeración.
-            const unverified = Boolean(user && valid && user.isActive && !accountDisabled && !user.emailVerified);
-            emit(loginFailedEvent({ user, valid, email, unverified }), ctx);
-            if (unverified) throw authError('Debes verificar tu correo antes de iniciar sesión.', 'EMAIL_NOT_VERIFIED');
-            throw authError('Credenciales inválidas.', 'INVALID_CREDENTIALS');
-          }
-
-          const session = await openUserSession(redisClient, user, ctx);
-          // Un login correcto no cuenta contra el límite. Si la devolución falla, el intento queda contado.
-          await refundLoginAttempt(redisClient, attemptKeys).catch(() => console.warn('No se pudo devolver un intento de login al límite.'));
+            const valid = verifyPassword(input.password, user?.passwordHash);
+            let accountDisabled = false;
+            if (user?.isActive) {
+              try {
+                accountDisabled = Boolean(await redisClient.get(inactiveUserKey(user._id)));
+              } catch {
+                throw sessionsUnavailable(); // se lee con contraseña correcta o no: devolverlo no revela nada
+              }
+            }
+            if (!user || !valid || !user.isActive || accountDisabled || !user.emailVerified) {
+              // Contraseña correcta, cuenta activa pero sin verificar: único caso que se distingue (el cliente
+              // ofrece reenviar el correo). Con contraseña incorrecta no se revela nada: no hay enumeración.
+              const unverified = Boolean(user && valid && user.isActive && !accountDisabled && !user.emailVerified);
+              emit(loginFailedEvent({ user, valid, email, unverified }), ctx);
+              if (unverified) throw countedFailure(authError('Debes verificar tu correo antes de iniciar sesión.', 'EMAIL_NOT_VERIFIED'));
+              throw countedFailure(authError('Credenciales inválidas.', 'INVALID_CREDENTIALS'));
+            }
+            keepCounted = true; // un error al abrir la sesión ya ocurre con la contraseña correcta: queda contado
+            return openUserSession(redisClient, user, ctx);
+          });
+          await releaseLoginAttempt(attemptKeys); // un login correcto no cuenta contra el límite
           return session;
-        });
+        } catch (error) {
+          if (!keepCounted) await releaseLoginAttempt(attemptKeys);
+          throw error;
+        }
       },
 
       // Público: el refresh token es la credencial. De un solo uso: cada canje devuelve otro.

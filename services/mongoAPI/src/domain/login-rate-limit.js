@@ -14,6 +14,7 @@
 // ============================================================
 
 import { createHash } from 'node:crypto';
+import { isIPv4, isIPv6 } from 'node:net';
 import { DomainError } from './errors.js';
 
 export const DEFAULT_LOGIN_RATE_LIMIT = Object.freeze({ ipLimit: 20, emailLimit: 8, windowSeconds: 600 });
@@ -31,6 +32,39 @@ export function loginRateLimitConfig(env = process.env) {
     emailLimit: positiveInt(env.LOGIN_RATE_LIMIT_EMAIL_MAX, DEFAULT_LOGIN_RATE_LIMIT.emailLimit),
     windowSeconds: positiveInt(env.LOGIN_RATE_LIMIT_WINDOW_SECONDS, DEFAULT_LOGIN_RATE_LIMIT.windowSeconds),
   };
+}
+
+// Mismo correo normalizado que busca el login (y el que borran la recuperación y la verificación).
+export const normalizeLoginEmail = value => String(value ?? '').trim().toLowerCase();
+
+// Ocho grupos hexadecimales de 4 dígitos de una IPv6 válida (con '::' y con una IPv4 al final).
+function ipv6Groups(ip) {
+  let text = ip;
+  const v4 = text.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4) {
+    const [a, b, c, d] = v4[1].split('.').map(Number);
+    text = `${text.slice(0, -v4[1].length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail] = text.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const fill = tail === undefined ? [] : Array(8 - left.length - right.length).fill('0');
+  return [...left, ...fill, ...right].map(group => group.padStart(4, '0'));
+}
+
+// IP del cliente para la llave: una IPv4 escrita como IPv6 (::ffff:a.b.c.d) es esa IPv4, y una IPv6
+// cuenta por su /64 (un cliente suele tener la red completa y cambiar los 64 bits bajos no lo libera).
+export function normalizeLoginIp(value) {
+  let ip = String(value ?? '').trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (ip.includes('%')) ip = ip.slice(0, ip.indexOf('%')); // zona (fe80::1%eth0)
+  if (isIPv4(ip)) return ip;
+  if (!isIPv6(ip)) return ip.slice(0, 256) || 'unknown';
+  const groups = ipv6Groups(ip);
+  if (groups.slice(0, 5).every(g => g === '0000') && groups[5] === 'ffff') {
+    return [groups[6], groups[7]].flatMap(g => [parseInt(g.slice(0, 2), 16), parseInt(g.slice(2), 16)]).join('.');
+  }
+  return `${groups.slice(0, 4).join(':')}::/64`;
 }
 
 export const loginRateLimitKey = (kind, value) => `auth-login:${kind}:${createHash('sha256').update(String(value)).digest('hex')}`;
@@ -58,7 +92,9 @@ for i = 1, 2 do
 end
 return { 0, 0 }`;
 
-// Devuelve el lugar que reservó un login correcto (sin bajar de 0 ni crear llaves sin TTL).
+// Devuelve el lugar que reservó un intento que no debe contar (sin bajar de 0 ni crear llaves sin TTL).
+// Ventana fija: si la ventana de la reserva ya venció y empezó otra, la devolución resta en la nueva.
+// Se acepta: solo puede regalar un intento a quien acaba de reservar, nunca más de uno por reserva.
 export const REFUND_LOGIN_ATTEMPT = `
 for i = 1, #KEYS do
   local count = tonumber(redis.call('GET', KEYS[i]) or '0')
@@ -93,4 +129,10 @@ export async function consumeLoginAttempt(redisClient, { ip, email }, limits = D
 
 export async function refundLoginAttempt(redisClient, keys) {
   await redisClient.eval(REFUND_LOGIN_ATTEMPT, { keys, arguments: [] });
+}
+
+// Una recuperación de contraseña o una verificación de correo completada borra el contador de ese
+// correo: es la salida de una cuenta bloqueada por intentos de otros. Los errores se propagan.
+export async function clearLoginEmailLimit(redisClient, email) {
+  await redisClient.del(loginRateLimitKey('email', normalizeLoginEmail(email)));
 }

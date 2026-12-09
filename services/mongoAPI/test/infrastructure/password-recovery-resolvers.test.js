@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createPasswordRecoveryResolvers } from '../../src/infrastructure/password-recovery-resolvers.js';
 import { hashPasswordRecoveryToken } from '../../src/domain/password-recovery.js';
 import { passwordResetPendingKey } from '../../src/infrastructure/session-access.js';
+import { loginRateLimitKey } from '../../src/domain/login-rate-limit.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const tokenFromMail = mail => decodeURIComponent(new URL(mail.recoveryUrl).hash.slice('#token='.length));
@@ -59,6 +60,7 @@ function fixture(initialUser = null, { failEmail = false, failRevoke = false } =
       return 'OK';
     },
     async get(key) { return keys.get(key) ?? null; },
+    async del(key) { return keys.delete(key) ? 1 : 0; },
   };
   const resolvers = createPasswordRecoveryResolvers({
     User,
@@ -226,4 +228,25 @@ test('expired and malformed reset tokens safely return false without changing th
   assert.equal(await app.resolvers.resetPassword(null, { token: expiredToken, newPassword: 'new-secure-password' }, context), false);
   assert.equal(app.user.passwordHash, 'old-hash');
   assert.equal(app.revokeCount, 0);
+});
+
+test('a completed reset clears the login rate-limit counter of the account e-mail; a failed one does not', async () => {
+  const app = fixture(account());
+  const limitKey = loginRateLimitKey('email', 'customer@example.com');
+  app.keys.set(limitKey, '8');
+  await app.resolvers.requestPasswordRecovery(null, { email: 'customer@example.com' }, context);
+  await Promise.all([tick(), tick()]);
+  const token = tokenFromMail(app.sent[0]);
+  assert.equal(await app.resolvers.resetPassword(null, { token: 'B'.repeat(43), newPassword: 'new-secure-password' }, context), false);
+  assert.equal(app.keys.get(limitKey), '8');
+  assert.equal(await app.resolvers.resetPassword(null, { token, newPassword: 'new-secure-password' }, context), true);
+  assert.equal(app.keys.has(limitKey), false);
+});
+
+test('a reset still succeeds when clearing the login rate-limit counter fails', async () => {
+  const app = fixture(account());
+  app.redisClient.del = async () => { throw new Error('ECONNRESET'); };
+  await app.resolvers.requestPasswordRecovery(null, { email: 'customer@example.com' }, context);
+  await Promise.all([tick(), tick()]);
+  assert.equal(await app.resolvers.resetPassword(null, { token: tokenFromMail(app.sent[0]), newPassword: 'new-secure-password' }, context), true);
 });

@@ -395,11 +395,12 @@ export function childEnv(config, extra) {
     RABBITMQ_QUEUE: config.queue,
     // Alta de tiendas con la llave de desarrollo pública (store-application.test.js calcula el mismo HMAC).
     STORE_APPLICATION_ALLOW_DEV_KEY: 'true',
-    // Límite de intentos de login (PIC-156): todas las pruebas llegan desde la misma IP. 3 por correo
-    // basta para probarlo con pocos intentos (login-rate-limit.test.js); el de IP queda en su valor de
-    // omisión (20) y la limpieza borra los contadores, así una corrida no bloquea a la siguiente.
+    // Límite de intentos de login (PIC-156): todas las pruebas llegan desde la misma IP, así que el de
+    // IP va muy por encima de lo que suma una corrida (el alcance por IP se prueba con los scripts
+    // directamente, login-rate-limit.test.js). 3 por correo basta para probarlo con pocos intentos, y
+    // la limpieza borra los contadores, así una corrida no bloquea a la siguiente.
     LOGIN_RATE_LIMIT_EMAIL_MAX: '3',
-    LOGIN_RATE_LIMIT_IP_MAX: '20',
+    LOGIN_RATE_LIMIT_IP_MAX: '1000',
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: '600',
     ...extra,
   };

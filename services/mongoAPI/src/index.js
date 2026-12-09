@@ -44,6 +44,7 @@ import {
 } from './domain/entities.js';
 import { DomainError, notFoundError } from './domain/errors.js';
 import { assertValidNewPassword } from './domain/password-policy.js';
+import { clearLoginEmailLimit } from './domain/login-rate-limit.js';
 import { generatePickupSlots, validatePickupConfig } from './domain/pickup-slots.js';
 import { assertValidLocation, assertTrackable, isTrackable, newLocationRecord, locationView, locationTtlSeconds } from './domain/driver-location.js';
 import { buildOrderNotificationPipeline, decodeOrderNotificationCursor, encodeOrderNotificationCursor } from './domain/order-notifications.js';
@@ -1506,6 +1507,8 @@ const resolvers = {
       user.emailVerificationTokenHash = undefined;
       user.emailVerificationExpiresAt = undefined;
       await user.save();
+      // Verificar el correo también libera su límite de intentos de login (PIC-156).
+      await clearLoginEmailLimit(redisClient, user.email).catch(() => console.warn('No se pudo borrar el límite de intentos de login tras verificar un correo.'));
       emitEvent({ type: emailChange ? 'CUSTOMER_EMAIL_CHANGED' : 'CUSTOMER_EMAIL_VERIFIED', category: CATEGORIES.SECURITY, actorId: user._id, actorRole: user.role, targetType: 'USER', targetId: user._id }, ctx);
       return true;
     },
