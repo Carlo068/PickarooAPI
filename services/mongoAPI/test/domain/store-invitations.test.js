@@ -8,7 +8,7 @@ import { ERROR_CODES } from '../../src/domain/errors.js';
 import { EMPLOYEE_PRIVACY_NOTICE } from '../../src/domain/legal-documents.js';
 import { PERMISSIONS } from '../../src/domain/access.js';
 import {
-  accountStateOf, acceptedPrivacyFields, assertPrivacyAccepted, invitationManagementDenial, invitationPreview, invitationRoleConflict,
+  accountStateOf, acceptedPrivacyFields, foreignOwnedStore, isAcceptanceRepeatable, isAcceptanceStalled, visibleStoreIdsFor, assertPrivacyAccepted, invitationManagementDenial, invitationPreview, invitationRoleConflict,
   invitationStateError, invitationSummary, isAcceptancePending, needsPassword, normalizeAcceptance, storeInvitationsDenial,
 } from '../../src/domain/store-invitations.js';
 
@@ -38,9 +38,29 @@ describe('estado de la invitación', () => {
     assert.equal(isAcceptancePending(null), false);
   });
 
+  test('repetible: sin terminar, o terminada hace menos de 10 min; abandonada: sin terminar hace 10 min o más', () => {
+    const MIN = 60_000;
+    assert.equal(isAcceptanceRepeatable(employee({ status: 'ACCEPTED', completedAt: null }), NOW), true);
+    assert.equal(isAcceptanceRepeatable(employee({ status: 'ACCEPTED', completedAt: new Date(NOW - 9 * MIN) }), NOW), true);
+    assert.equal(isAcceptanceRepeatable(employee({ status: 'ACCEPTED', completedAt: new Date(NOW - 10 * MIN) }), NOW), false);
+    assert.equal(isAcceptanceRepeatable(employee(), NOW), false);
+    assert.equal(isAcceptanceStalled(employee({ status: 'ACCEPTED', completedAt: null, acceptedAt: new Date(NOW - 10 * MIN) }), NOW), true);
+    assert.equal(isAcceptanceStalled(employee({ status: 'ACCEPTED', completedAt: null, acceptedAt: new Date(NOW - 9 * MIN) }), NOW), false);
+    assert.equal(isAcceptanceStalled(employee({ status: 'ACCEPTED', completedAt: NOW, acceptedAt: new Date(NOW - 60 * MIN) }), NOW), false);
+  });
+
+  test('OWNER: la primera sucursal con otro dueño; el mismo usuario o un empleado no chocan', () => {
+    const owners = new Map([[S2, ['u-otro']], [S1, ['u1']]]);
+    assert.equal(foreignOwnedStore(owner(), 'u1', owners), S2);
+    assert.equal(foreignOwnedStore(owner(), 'u1', new Map([[S1, ['u1']]])), null);
+    assert.equal(foreignOwnedStore(employee(), 'u1', owners), null);
+    assert.equal(foreignOwnedStore(owner(), 'u1', new Map()), null);
+  });
+
   test('los códigos nuevos están en el catálogo con sus campos', () => {
     assert.deepEqual(ERROR_CODES.INVITATION_EXPIRED.fields, ['expiresAt']);
     assert.deepEqual(ERROR_CODES.INVITATION_ROLE_CONFLICT.fields, ['currentRole', 'role']);
+    assert.deepEqual(ERROR_CODES.INVITATION_STORE_OWNER_CHANGED.fields, ['storeId']);
     for (const c of ['INVITATION_NOT_FOUND', 'INVITATION_USED', 'INVITATION_ACCOUNT_EXISTS', 'INVITATION_EMAIL_MISMATCH']) assert.deepEqual(ERROR_CODES[c].fields, [], c);
   });
 });
@@ -53,6 +73,7 @@ describe('cuenta del correo invitado', () => {
     assert.equal(accountStateOf({}), 'PASSWORDLESS', 'sin el campo vale el valor por omisión (verificada)');
     assert.equal(accountStateOf({ emailVerified: true, passwordHash: 'scrypt$x$y' }), 'ACTIVE');
     assert.equal(accountStateOf({ isActive: false }), 'INACTIVE');
+    assert.equal(accountStateOf({ isActive: false, emailVerified: false }), 'INACTIVE', 'desactivada gana sobre sin verificar');
   });
 
   test('eligen contraseña: sin cuenta, sin verificar y sin contraseña', () => {
@@ -148,5 +169,8 @@ describe('vistas', () => {
     assert.equal(summary.expired, false);
     assert.deepEqual(summary.storeIds, [S1, S2]);
     assert.ok(!('tokenHash' in summary));
+    assert.deepEqual(invitationSummary(employee(), NOW, { visibleStoreIds: new Set([S2]) }).storeIds, [S2], 'el OWNER solo ve sus sucursales');
+    assert.equal(visibleStoreIdsFor({ permissions: [PERMISSIONS.STORE_APPLICATIONS_REVIEW] }), null);
+    assert.deepEqual([...visibleStoreIdsFor({ permissions: [], ownedStoreIds: [S1] })], [S1]);
   });
 });

@@ -192,6 +192,7 @@ export const ERROR_CODES = {
   INVITATION_USED: { description: 'La invitación ya se aceptó; es de un solo uso.', fields: [] },
   INVITATION_ACCOUNT_EXISTS: { description: 'El correo de la invitación ya tiene una cuenta con contraseña: hay que iniciar sesión con ella y aceptar con acceptStoreInvitationForAccount.', fields: [] },
   INVITATION_EMAIL_MISMATCH: { description: 'La sesión es de una cuenta con otro correo que el de la invitación; hay que iniciar sesión con la cuenta de ese correo.', fields: [] },
+  INVITATION_STORE_OWNER_CHANGED: { description: 'La sucursal `storeId` de una invitación de OWNER ya tiene otro dueño (un ADMIN la transfirió mientras la invitación esperaba): no se acepta y la invitación sigue pendiente. Un ADMIN debe resolverlo.', fields: ['storeId'] },
   INVITATION_ROLE_CONFLICT: {
     description: 'La cuenta ya tiene otro rol (`currentRole`) que no se puede cambiar por el de la invitación (`role`) sin afectar otras sucursales (p. ej. un ADMIN, o personal de otra tienda invitado con otro rol). Un ADMIN debe resolverlo.',
     fields: ['currentRole', 'role'],

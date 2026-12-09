@@ -79,7 +79,7 @@ import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
 import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { setupPayments } from './infrastructure/payments-setup.js';
-import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock, openUserSession } from './auth.js';
+import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock, openUserSession, sessionGates } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
   acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial,
@@ -835,7 +835,8 @@ const storeInvitationResolvers = createStoreInvitationResolvers({
   StoreInvitation, Store, User,
   graph: {
     assertReady: assertRbacReady, getAccess: rbac.getAccess, syncStores: rbac.syncStores, ensureUser: rbac.ensureUser,
-    setStoreOwner: rbac.setStoreOwner, assignStore: rbac.assignStore, assignStoreStaffRole: rbac.assignStoreStaffRole, setRole: rbac.setRole,
+    storeOwnerIds: rbac.storeOwnerIds, addStoreOwnerIfUnowned: rbac.addStoreOwnerIfUnowned,
+    assignStore: rbac.assignStore, assignStoreStaffRole: rbac.assignStoreStaffRole, setRole: rbac.setRole,
   },
   withTransaction: transactions.withTransaction,
   delivery: storeInvitationDelivery,
@@ -843,6 +844,7 @@ const storeInvitationResolvers = createStoreInvitationResolvers({
   hashPassword, verifyPassword,
   openSession: (user, ctx) => openUserSession(redisClient, user, ctx),
   revokeSessions: userId => revokeUserSessions(redisClient, userId),
+  sessionGates: userId => sessionGates(redisClient, userId),
   withUserLock: (userId, work) => withUserLifecycleLock(redisClient, userId, work),
   requireAuth, forbidden, emitEvent,
   newId: () => new mongoose.Types.ObjectId(),

@@ -12,11 +12,15 @@
 //   resendPendingInvitations()                    las FAILED y las PENDING abandonadas hace
 //                                                 más de 10 min, hasta 10 intentos
 //                                                 (npm run resend:store-invitations)
-//   reissue(invitation)                           reenvío pedido por el OWNER o un ADMIN
+//   reissue(invitation, { stalledBefore? })       reenvío pedido por el OWNER o un ADMIN
 //                                                 (PIC-149): aunque ya se haya enviado o
-//                                                 vencido; token nuevo, 7 días más y los
-//                                                 intentos desde 1. El token anterior deja
-//                                                 de servir.
+//                                                 vencido; token nuevo y 7 días más. Suma a
+//                                                 emailAttempts (el tope de los reintentos
+//                                                 automáticos sigue valiendo) y a reissueCount.
+//                                                 Con stalledBefore, en vez de una PENDING,
+//                                                 una ACCEPTED sin completar reclamada antes
+//                                                 de esa fecha vuelve a PENDING. El token
+//                                                 anterior deja de servir.
 // Ni el token ni la liga van a logs ni a la bitácora.
 // ============================================================
 
@@ -29,21 +33,27 @@ const RESEND_BATCH = 200;
 
 /** Builds the invitation e-mail delivery (rotates the token, sends, records the outcome). */
 export function createStoreInvitationDelivery({ StoreInvitation, sendEmail, buildEmail, clock = () => new Date(), createToken = createInvitationToken }) {
+  // Filtro y cambio que reclaman el envío (ver la cabecera).
+  function claimOf(invitation, fresh, { reissue, stalledBefore }) {
+    const base = { _id: invitation._id, tokenHash: invitation.tokenHash };
+    if (!reissue) return [{ ...base, status: 'PENDING', emailStatus: { $ne: 'SENT' } }, { $set: fresh, $inc: { emailAttempts: 1 } }];
+    const set = { ...fresh, emailStatus: 'PENDING', emailError: null, emailSentAt: null };
+    const inc = { emailAttempts: 1, reissueCount: 1 };
+    if (!stalledBefore) return [{ ...base, status: 'PENDING' }, { $set: set, $inc: inc }];
+    return [
+      { ...base, status: 'ACCEPTED', completedAt: null, acceptedAt: { $lt: stalledBefore } },
+      { $set: { ...set, status: 'PENDING' }, $unset: { acceptedAt: 1, acceptedUserId: 1, privacyNoticeVersion: 1, privacyNoticeAcceptedAt: 1 }, $inc: inc },
+    ];
+  }
+
   // 'SENT' | 'FAILED' | 'SKIPPED' (otro envío la tomó o ya no está pendiente). Con `reissue`
-  // también reenvía una ya enviada (o vencida) y reinicia sus intentos.
-  async function deliver(invitation, { reissue = false } = {}) {
+  // también reenvía una ya enviada (o vencida).
+  async function deliver(invitation, { reissue = false, stalledBefore = null } = {}) {
     const now = clock();
     const token = createToken();
     const tokenHash = hashInvitationToken(token);
     const fresh = { tokenHash, expiresAt: invitationExpiresAt(now), emailLastAttemptAt: now };
-    const claimed = await StoreInvitation.updateOne(
-      reissue
-        ? { _id: invitation._id, tokenHash: invitation.tokenHash, status: 'PENDING' }
-        : { _id: invitation._id, tokenHash: invitation.tokenHash, status: 'PENDING', emailStatus: { $ne: 'SENT' } },
-      reissue
-        ? { $set: { ...fresh, emailStatus: 'PENDING', emailAttempts: 1, emailError: null, emailSentAt: null } }
-        : { $set: fresh, $inc: { emailAttempts: 1 } },
-    );
+    const claimed = await StoreInvitation.updateOne(...claimOf(invitation, fresh, { reissue, stalledBefore }));
     if (!claimed.matchedCount) return 'SKIPPED';
     try {
       const mail = buildEmail(invitation, token);
@@ -101,7 +111,7 @@ export function createStoreInvitationDelivery({ StoreInvitation, sendEmail, buil
     return deliverAll(invitations);
   }
 
-  const reissue = invitation => deliver(invitation, { reissue: true });
+  const reissue = (invitation, { stalledBefore = null } = {}) => deliver(invitation, { reissue: true, stalledBefore });
 
   return { deliver, deliverApplicationInvitations, resendPendingInvitations, reissue };
 }

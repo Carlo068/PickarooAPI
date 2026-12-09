@@ -23,28 +23,35 @@
 // El reclamo y la cuenta (contraseña, correo verificado, rol) van en una transacción si el
 // despliegue la admite; sin ella, si la cuenta falla se devuelve el reclamo. Neo4j (rol, OWNS y
 // WORKS_AT, como el alta) va después: si no responde, la invitación queda ACCEPTED sin
-// completedAt y la misma cuenta la retoma (mismo token y contraseña, o con su sesión).
+// completedAt y la misma cuenta la retoma (mismo token y contraseña, o con su sesión); también
+// repite una ya completada hace menos de 10 min (doble envío). Una reclamada y abandonada más
+// de 10 min (el proceso cayó entre el reclamo y la cuenta) la puede reenviar un ADMIN.
+// Una invitación de OWNER nunca le quita una sucursal a otro dueño (un ADMIN pudo transferirla
+// mientras esperaba): INVITATION_STORE_OWNER_CHANGED y la invitación sigue PENDING.
 // Ni el token, ni el correo, ni el nombre van a la bitácora.
 // ============================================================
 
 import { hashInvitationToken, isWellFormedInvitationToken } from '../domain/store-application-review.js';
 import {
-  INVITATION_ACCEPT_IP_LIMIT, INVITATION_ACCEPT_TOKEN_LIMIT, INVITATION_FAILURE_CODES, INVITATION_REISSUE_LIMIT, INVITATION_VIEW_IP_LIMIT,
-  acceptedPrivacyFields, accountStateOf, assertInvitationUsable, assertNoRoleConflict, assertPrivacyAccepted, invitationAccountExistsError,
-  invitationEmailMismatchError, invitationManagementDenial, invitationNotFoundError, invitationPreview, invitationStateError, invitationSummary,
-  invitationUsedError, isAcceptancePending, isObjectIdString, needsPassword, normalizeAcceptance, storeInvitationsDenial,
+  INVITATION_ACCEPT_IP_LIMIT, INVITATION_ACCEPT_TOKEN_LIMIT, INVITATION_FAILURE_CODES, INVITATION_REISSUE_ID_LIMIT, INVITATION_REISSUE_LIMIT,
+  INVITATION_RESUME_WINDOW_MS, INVITATION_VIEW_IP_LIMIT,
+  acceptedPrivacyFields, accountStateOf, assertInvitationUsable, assertNoRoleConflict, assertPrivacyAccepted, foreignOwnedStore,
+  invitationAccountExistsError, invitationEmailMismatchError, invitationManagementDenial, invitationNotFoundError, invitationPreview,
+  invitationStateError, invitationStoreOwnerChangedError, invitationSummary, invitationUsedError, isAcceptanceRepeatable, isAcceptanceStalled,
+  isInvitationAdmin, isObjectIdString, needsPassword, normalizeAcceptance, storeInvitationsDenial, visibleStoreIdsFor,
 } from '../domain/store-invitations.js';
 import { DomainError } from '../domain/errors.js';
 import { storeInvitationAcceptFailedEvent, storeInvitationAcceptedEvent, storeInvitationReissuedEvent } from './security-events.js';
 
 const WITH_TOKEN = '+tokenHash';
 const busyError = () => new DomainError('La cuenta cambió mientras se aceptaba la invitación; inténtalo de nuevo.', 'SERVICE_UNAVAILABLE', { service: 'STORE_INVITATION' });
+const sessionsBusyError = () => new DomainError('El servicio de sesiones no está disponible temporalmente.', 'SERVICE_UNAVAILABLE', { service: 'SESSIONS' });
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
 
 /** Builds the store-invitation operations (preview, accept, list, reissue) with explicit dependencies. */
 export function createStoreInvitationResolvers({
   StoreInvitation, Store, User, graph, withTransaction, delivery, enforceRateLimit, hashPassword, verifyPassword,
-  openSession, revokeSessions, withUserLock, requireAuth, forbidden, emitEvent, newId, clock = () => new Date(),
+  openSession, revokeSessions, sessionGates, withUserLock, requireAuth, forbidden, emitEvent, newId, clock = () => new Date(),
 }) {
   const optsOf = session => (session ? { session } : {});
 
@@ -82,22 +89,34 @@ export function createStoreInvitationResolvers({
     return result.matchedCount > 0;
   }
 
-  // Sin transacción: devuelve el reclamo si lo que seguía falló (solo el que hizo esta aceptación).
-  async function releaseClaim(invitation, userId, now) {
+  // Devuelve un reclamo sin completar de `userId` (con `acceptedAt`, solo el de esta aceptación):
+  // si la cuenta no se pudo guardar sin transacción, o si una sucursal ya tiene otro dueño.
+  async function releaseClaim(invitation, userId, acceptedAt = null) {
     await StoreInvitation.updateOne(
-      { _id: invitation._id, status: 'ACCEPTED', acceptedUserId: userId, acceptedAt: now, completedAt: null },
+      { _id: invitation._id, status: 'ACCEPTED', acceptedUserId: userId, completedAt: null, ...(acceptedAt ? { acceptedAt } : {}) },
       { $set: { status: 'PENDING' }, $unset: { acceptedAt: 1, acceptedUserId: 1, privacyNoticeVersion: 1, privacyNoticeAcceptedAt: 1 } },
     ).catch(() => console.warn('No se pudo devolver el reclamo de una invitación de tienda.'));
   }
 
-  // Tras perder el reclamo: el error que corresponde al estado actual.
+  // Tras perder el reclamo: el error que corresponde al estado actual. Si sigue PENDING y
+  // vigente, un reenvío cambió el token en medio: el que se presentó ya no existe.
   async function lostClaimError(invitation) {
     const current = await StoreInvitation.findOne({ _id: invitation._id }, null, { lean: true });
-    return invitationStateError(current, clock()) ?? invitationUsedError();
+    return invitationStateError(current, clock()) ?? invitationNotFoundError();
+  }
+
+  // Invitación de OWNER: ninguna de sus sucursales puede tener otro dueño (se revisa antes de
+  // reclamar; applyAccess lo vuelve a exigir en la misma escritura de Neo4j).
+  async function assertStoresOwnable(invitation, userId) {
+    const storeIds = (invitation.storeIds ?? []).map(String);
+    if (invitation.role !== 'OWNER' || !storeIds.length) return;
+    const foreign = foreignOwnedStore(invitation, userId, await graph.storeOwnerIds(storeIds));
+    if (foreign) throw invitationStoreOwnerChangedError(foreign);
   }
 
   // Neo4j: el rol y las sucursales, como el alta (OWNER: OWNS y WORKS_AT; empleado: su rol y
-  // WORKS_AT). Idempotente: retomar una aceptación lo repite sin duplicar.
+  // WORKS_AT). Idempotente: retomar una aceptación lo repite sin duplicar. El OWNER nunca le quita
+  // una sucursal a otro dueño (INVITATION_STORE_OWNER_CHANGED).
   async function applyAccess(user, invitation) {
     graph.assertReady();
     const storeIds = (invitation.storeIds ?? []).map(String);
@@ -107,7 +126,7 @@ export function createStoreInvitationResolvers({
     const found = storeIds.filter(id => stores.some(s => sameId(s._id, id)));
     for (const storeId of found) {
       if (invitation.role === 'OWNER') {
-        await graph.setStoreOwner(user._id, storeId);
+        if (!(await graph.addStoreOwnerIfUnowned(user._id, storeId))) throw invitationStoreOwnerChangedError(storeId);
         await graph.assignStore(user._id, storeId);
       } else {
         await graph.assignStoreStaffRole(user._id, storeId, invitation.role);
@@ -117,10 +136,24 @@ export function createStoreInvitationResolvers({
   }
 
   // Neo4j, espejo del rol en Mongo, completedAt, bitácora, sesiones anteriores fuera y sesión nueva.
+  // También al retomar: la cuenta sigue verificada y activa, las compuertas de Redis del login
+  // (cambio de contraseña a medias, cuenta desactivada) y el choque de roles se revisan otra vez.
+  // Solo la llamada que completa revoca las sesiones anteriores: un doble envío no le cierra al
+  // primero la sesión que acaba de recibir.
   async function finish(userId, invitation, ctx, { newAccount }) {
     const user = await User.findOne({ _id: userId }, null, { lean: true });
-    if (!user || user.isActive === false) throw busyError();
-    await applyAccess(user, invitation);
+    if (!user || user.isActive === false || user.emailVerified === false) throw invitationNotFoundError();
+    const gates = await sessionGates(userId);
+    if (gates.disabled) throw invitationNotFoundError();
+    if (gates.resetPending) throw sessionsBusyError();
+    graph.assertReady();
+    assertNoRoleConflict(await currentRoleOf(user), invitation.role);
+    try {
+      await applyAccess(user, invitation);
+    } catch (error) {
+      if (error?.extensions?.code === 'INVITATION_STORE_OWNER_CHANGED') await releaseClaim(invitation, userId);
+      throw error;
+    }
     await User.updateOne({ _id: userId }, { $set: { role: invitation.role } });
     const completed = await StoreInvitation.updateOne(
       { _id: invitation._id, status: 'ACCEPTED', acceptedUserId: userId, completedAt: null },
@@ -130,8 +163,8 @@ export function createStoreInvitationResolvers({
       emitEvent(storeInvitationAcceptedEvent({
         invitationId: invitation._id, applicationId: invitation.applicationId, userId, role: invitation.role, storeIds: invitation.storeIds ?? [], newAccount,
       }), ctx);
+      await revokeSessions(userId);
     }
-    await revokeSessions(userId);
     return openSession(await User.findById(userId), ctx);
   }
 
@@ -144,14 +177,15 @@ export function createStoreInvitationResolvers({
       }], optsOf(session));
       return;
     }
-    // Condicionada al estado que se validó: si en medio se verificó o eligió contraseña, no se pisa.
+    // Condicionada al estado que se validó: si en medio se verificó, eligió contraseña o se
+    // desactivó, no se pisa. Nunca reactiva una cuenta.
     const guard = user.emailVerified === false
-      ? { emailVerified: false }
+      ? { emailVerified: false, isActive: { $ne: false } }
       : { emailVerified: { $ne: false }, isActive: { $ne: false }, passwordHash: { $exists: false } };
     const result = await User.updateOne(
       { _id: user._id, email: invitation.email, ...guard },
       {
-        $set: { name, passwordHash, emailVerified: true, isActive: true },
+        $set: { name, passwordHash, emailVerified: true },
         $unset: { emailVerificationTokenHash: 1, emailVerificationExpiresAt: 1, pendingEmail: 1, passwordResetTokenHash: 1, passwordResetExpiresAt: 1 },
       },
       optsOf(session),
@@ -159,10 +193,10 @@ export function createStoreInvitationResolvers({
     if (!result.matchedCount) throw busyError();
   }
 
-  async function rateLimitAcceptance(ctx, token) {
-    await enforceRateLimit('invitation-accept', ctx, INVITATION_ACCEPT_IP_LIMIT);
-    if (isWellFormedInvitationToken(token)) await enforceRateLimit('invitation-accept-token', ctx, INVITATION_ACCEPT_TOKEN_LIMIT, hashInvitationToken(token));
-  }
+  // Por IP antes de leer nada; por token después de validar los datos (un error de dedo no
+  // gasta los intentos de la invitación) y antes de comprobar una contraseña o reclamar.
+  const rateLimitIp = ctx => enforceRateLimit('invitation-accept', ctx, INVITATION_ACCEPT_IP_LIMIT);
+  const rateLimitToken = (ctx, token) => enforceRateLimit('invitation-accept-token', ctx, INVITATION_ACCEPT_TOKEN_LIMIT, hashInvitationToken(token));
 
   function deny(denial) {
     if (denial.reason === 'PERMISSION_REQUIRED') throw forbidden(`Se requiere el permiso "${denial.permission}".`, 'PERMISSION_REQUIRED', { permission: denial.permission });
@@ -190,18 +224,20 @@ export function createStoreInvitationResolvers({
         if (!isObjectIdString(storeId)) return [];
         const now = clock();
         const invitations = await StoreInvitation.find({ storeIds: storeId }, null, { lean: true, sort: { createdAt: 1 } });
-        return invitations.map(inv => invitationSummary(inv, now));
+        const visibleStoreIds = visibleStoreIdsFor(actor);
+        return invitations.map(inv => invitationSummary(inv, now, { visibleStoreIds }));
       },
     },
 
     Mutation: {
       acceptStoreInvitation: (_, { input }, ctx) => audited(ctx, async () => {
         const { token, name, password, privacyNotice } = input ?? {};
-        await rateLimitAcceptance(ctx, token);
+        await rateLimitIp(ctx);
         const invitation = await findByToken(token);
 
-        // Retomar una aceptación que Neo4j dejó a medias: misma cuenta y misma contraseña.
-        if (isAcceptancePending(invitation)) {
+        // Repetir una aceptación (Neo4j la dejó a medias, o doble envío): misma cuenta y contraseña.
+        if (isAcceptanceRepeatable(invitation, clock())) {
+          await rateLimitToken(ctx, token);
           const user = await findAccount(invitation.email);
           if (!user || !sameId(user._id, invitation.acceptedUserId) || typeof password !== 'string' || password.length > 1024
             || !verifyPassword(password, user.passwordHash)) throw invitationUsedError();
@@ -210,12 +246,14 @@ export function createStoreInvitationResolvers({
 
         assertInvitationUsable(invitation, clock());
         const clean = normalizeAcceptance(invitation, { name, password, privacyNotice });
+        await rateLimitToken(ctx, token);
         const user = await findAccount(invitation.email);
         const state = accountStateOf(user);
         if (!needsPassword(state)) throw invitationAccountExistsError();
         graph.assertReady(); // sin Neo4j no se gasta la invitación
         if (state === 'PASSWORDLESS') assertNoRoleConflict(await currentRoleOf(user), invitation.role);
         const userId = user?._id ?? newId();
+        await assertStoresOwnable(invitation, userId); // antes de escribir la contraseña
 
         return withUserLock(userId, async () => {
           const now = clock();
@@ -235,19 +273,21 @@ export function createStoreInvitationResolvers({
 
       acceptStoreInvitationForAccount: (_, { token, privacyNotice = null }, ctx) => audited(ctx, async () => {
         const me = requireAuth(ctx);
-        await rateLimitAcceptance(ctx, token);
+        await rateLimitIp(ctx);
         const invitation = await findByToken(token);
-        if (isAcceptancePending(invitation) && sameId(invitation.acceptedUserId, me.id)) {
+        if (isAcceptanceRepeatable(invitation, clock()) && sameId(invitation.acceptedUserId, me.id)) {
           return withUserLock(me.id, () => finish(invitation.acceptedUserId, invitation, ctx, { newAccount: false }));
         }
         assertInvitationUsable(invitation, clock());
         assertPrivacyAccepted(invitation, privacyNotice);
+        await rateLimitToken(ctx, token);
         // El correo de la cuenta en la base, no el del JWT (pudo cambiar después del login).
         const user = await User.findOne({ _id: me.id }, null, { lean: true });
         if (!user || user.email !== invitation.email) throw invitationEmailMismatchError();
         if (user.isActive === false || user.emailVerified === false) throw invitationNotFoundError();
         graph.assertReady();
         assertNoRoleConflict(await currentRoleOf(user), invitation.role);
+        await assertStoresOwnable(invitation, user._id);
 
         return withUserLock(user._id, async () => {
           const now = clock();
@@ -262,13 +302,18 @@ export function createStoreInvitationResolvers({
         if (!invitation || invitation.status === 'REVOKED') throw invitationNotFoundError();
         const denial = invitationManagementDenial(actor, invitation);
         if (denial) deny(denial);
-        if (invitation.status === 'ACCEPTED') throw invitationUsedError();
+        // Una aceptada sin completar y abandonada (el proceso cayó tras el reclamo): un ADMIN la
+        // devuelve a PENDING con un token nuevo. Cualquier otra aceptada ya se usó.
+        const now = clock();
+        const stalled = invitation.status === 'ACCEPTED' && isInvitationAdmin(actor) && isAcceptanceStalled(invitation, now);
+        if (invitation.status === 'ACCEPTED' && !stalled) throw invitationUsedError();
         await enforceRateLimit('invitation-reissue', ctx, INVITATION_REISSUE_LIMIT, actor.id);
-        const outcome = await delivery.reissue(invitation);
+        await enforceRateLimit('invitation-reissue-id', ctx, INVITATION_REISSUE_ID_LIMIT, String(invitation._id));
+        const outcome = await delivery.reissue(invitation, stalled ? { stalledBefore: new Date(now.getTime() - INVITATION_RESUME_WINDOW_MS) } : {});
         const current = await StoreInvitation.findOne({ _id: invitation._id }, null, { lean: true });
         if (outcome === 'SKIPPED' && current?.status === 'ACCEPTED') throw invitationUsedError();
         if (outcome !== 'SKIPPED') emitEvent(storeInvitationReissuedEvent({ invitationId: invitation._id, applicationId: invitation.applicationId }), ctx);
-        return invitationSummary(current, clock());
+        return invitationSummary(current, clock(), { visibleStoreIds: visibleStoreIdsFor(actor) });
       },
     },
   };

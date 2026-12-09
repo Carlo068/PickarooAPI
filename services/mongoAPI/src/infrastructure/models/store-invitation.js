@@ -40,6 +40,7 @@ const storeInvitation = main({
   emailLastAttemptAt: { type: Date, default: null },
   emailSentAt: { type: Date, default: null },
   emailError: { type: String, default: null }, // solo el código (EMAIL_DELIVERY_UNAVAILABLE…)
+  reissueCount: { type: Number, default: 0 }, // reenvíos pedidos por el OWNER o un ADMIN (PIC-149)
   // Aceptación (PIC-149).
   acceptedAt: { type: Date, default: null },
   acceptedUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },

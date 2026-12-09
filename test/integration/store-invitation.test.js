@@ -1,7 +1,7 @@
 // Aceptación y reenvío de las invitaciones de una tienda aprobada (PIC-149, README sección 2
 // "Invitaciones de la tienda"), de punta a punta por el gateway: vista pública por token,
 // aceptación de un empleado sin cuenta (sesión como la del login, rol y sucursal en Neo4j),
-// un solo uso, vencida, reenvío por ADMIN (el token anterior deja de servir) y aceptación del
+// un solo uso, doble envío, vencida, reenvío por ADMIN (el token anterior deja de servir) y aceptación del
 // OWNER con su cuenta existente (correo distinto: INVITATION_EMAIL_MISMATCH). El token solo
 // viaja en el correo: la prueba fija uno conocido en la invitación (su SHA-256), como el envío.
 
@@ -109,7 +109,7 @@ test('empleado sin cuenta: vista pública, aceptación con sesión, un solo uso,
   assert.ok(session.refreshToken);
   assert.equal((await ok('query { me { email } }', {}, session.token)).me.email, employeeEmail);
   assert.equal((await login(employeeEmail, 'Mostrador123')).access.role, 'STAFF', 'la contraseña elegida sirve para el login');
-  await fails('INVITATION_USED', ACCEPT, { i: input });
+  await fails('INVITATION_USED', ACCEPT, { i: { ...input, password: 'OtraClave1234' } });
   await fails('INVITATION_USED', PREVIEW, { t: token });
 
   await withDb(async db => {
@@ -160,6 +160,10 @@ test('OWNER con cuenta existente: otro correo INVITATION_EMAIL_MISMATCH; el suyo
   assert.deepEqual(session.access.stores.map(s => s.id), [storeId]);
   await fails('UNAUTHENTICATED', 'query { me { id } }', {}, before.token); // la sesión anterior se revocó
   assert.equal((await ok('query { me { id } }', {}, session.token)).me.id, existing.id);
-  await fails('INVITATION_USED', ACCEPT_MINE, { t: token }, session.token);
+  // Doble envío: la misma cuenta recibe otra sesión y la primera sigue sirviendo.
+  const again = (await ok(ACCEPT_MINE, { t: token }, session.token)).acceptStoreInvitationForAccount;
+  assert.equal(again.user.id, existing.id);
+  assert.equal((await ok('query { me { id } }', {}, session.token)).me.id, existing.id);
+  await fails('INVITATION_USED', ACCEPT_MINE, { t: token }, (await login(other.email, other.password)).token);
   assert.ok((await ok(LIST, { s: storeId }, session.token)).storeInvitations.length >= 2, 'el OWNER ve las invitaciones de su sucursal');
 });

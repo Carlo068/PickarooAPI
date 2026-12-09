@@ -27,6 +27,12 @@ export const INVITATION_VIEW_IP_LIMIT = 30;
 export const INVITATION_ACCEPT_IP_LIMIT = 10;
 export const INVITATION_ACCEPT_TOKEN_LIMIT = 5;
 export const INVITATION_REISSUE_LIMIT = 30;
+// Reenvíos de una misma invitación por hora (aparte del límite por usuario).
+export const INVITATION_REISSUE_ID_LIMIT = 3;
+// Una aceptación ya completada responde otra vez (doble envío del formulario) durante este
+// tiempo a la misma cuenta; una reclamada sin completar desde hace más que esto se da por
+// abandonada y un ADMIN puede reenviarla.
+export const INVITATION_RESUME_WINDOW_MS = 10 * 60_000;
 export const INVITATION_NAME_MAX = 120;
 
 // ---------- Errores ----------
@@ -35,6 +41,11 @@ export const invitationExpiredError = expiresAt => new DomainError('La invitaci�
 export const invitationUsedError = () => new DomainError('La invitación ya se aceptó.', 'INVITATION_USED');
 export const invitationAccountExistsError = () => new DomainError('Ese correo ya tiene cuenta: inicia sesión para aceptar la invitación.', 'INVITATION_ACCOUNT_EXISTS');
 export const invitationEmailMismatchError = () => new DomainError('La invitación es para otro correo.', 'INVITATION_EMAIL_MISMATCH');
+export const invitationStoreOwnerChangedError = storeId => new DomainError(
+  'La sucursal ya tiene otro dueño.',
+  'INVITATION_STORE_OWNER_CHANGED',
+  { storeId: String(storeId) },
+);
 export const invitationRoleConflictError = (currentRole, role) => new DomainError(
   'La cuenta ya tiene otro rol que la invitación no puede cambiar.',
   'INVITATION_ROLE_CONFLICT',
@@ -44,6 +55,7 @@ export const invitationRoleConflictError = (currentRole, role) => new DomainErro
 // Códigos que la aceptación registra como intento fallido en la bitácora.
 export const INVITATION_FAILURE_CODES = Object.freeze([
   'INVITATION_NOT_FOUND', 'INVITATION_EXPIRED', 'INVITATION_USED', 'INVITATION_ACCOUNT_EXISTS', 'INVITATION_EMAIL_MISMATCH', 'INVITATION_ROLE_CONFLICT',
+  'INVITATION_STORE_OWNER_CHANGED',
 ]);
 
 export const isObjectIdString = id => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id);
@@ -68,15 +80,36 @@ export function assertInvitationUsable(invitation, now = new Date()) {
 // Aceptada pero sin terminar (Neo4j no respondió tras guardarla): la misma cuenta puede retomarla.
 export const isAcceptancePending = invitation => invitation?.status === 'ACCEPTED' && !invitation.completedAt;
 
+// La misma cuenta puede repetir la aceptación: sin terminar, o terminada hace menos de
+// INVITATION_RESUME_WINDOW_MS (doble envío del formulario).
+export const isAcceptanceRepeatable = (invitation, now = new Date()) => invitation?.status === 'ACCEPTED'
+  && (!invitation.completedAt || now.getTime() - new Date(invitation.completedAt).getTime() < INVITATION_RESUME_WINDOW_MS);
+
+// Reclamada y sin terminar desde hace más de INVITATION_RESUME_WINDOW_MS (el proceso cayó entre
+// el reclamo y la cuenta): un ADMIN puede reenviarla con un token nuevo.
+export const isAcceptanceStalled = (invitation, now = new Date()) => isAcceptancePending(invitation)
+  && now.getTime() - new Date(invitation.acceptedAt ?? 0).getTime() >= INVITATION_RESUME_WINDOW_MS;
+
+// Una invitación de OWNER solo se acepta si ninguna de sus sucursales tiene otro dueño.
+// `owners`: Map storeId → [userId]. Devuelve la primera sucursal ajena, o null.
+export function foreignOwnedStore(invitation, userId, owners = new Map()) {
+  if (invitation.role !== 'OWNER') return null;
+  for (const storeId of (invitation.storeIds ?? []).map(String)) {
+    if ((owners.get(storeId) ?? []).some(id => String(id) !== String(userId))) return storeId;
+  }
+  return null;
+}
+
 // ---------- Cuenta del correo invitado ----------
 // NONE: sin cuenta. UNVERIFIED: un registro sin verificar (nunca pudo iniciar sesión; la
 // aceptación lo reemplaza: la liga del correo prueba que es de quien acepta). PASSWORDLESS:
 // el OWNER que creó la aprobación. ACTIVE: cuenta con contraseña (inicia sesión y acepta).
 // INACTIVE: desactivada (no se acepta por ningún camino).
+// Desactivada gana sobre sin verificar: una cuenta desactivada nunca se reactiva con una liga.
 export function accountStateOf(user) {
   if (!user) return 'NONE';
-  if (user.emailVerified === false) return 'UNVERIFIED';
   if (user.isActive === false) return 'INACTIVE';
+  if (user.emailVerified === false) return 'UNVERIFIED';
   return user.passwordHash ? 'ACTIVE' : 'PASSWORDLESS';
 }
 
@@ -154,6 +187,10 @@ export function invitationManagementDenial(actor, invitation) {
   return null;
 }
 
+// Sucursales que ve quien consulta: null (todas) para un ADMIN; si no, las suyas.
+export const visibleStoreIdsFor = actor => (isReviewer(actor) ? null : ownedBy(actor));
+export const isInvitationAdmin = isReviewer;
+
 export function storeInvitationsDenial(actor, storeId) {
   if (isReviewer(actor) || ownedBy(actor).has(String(storeId))) return null;
   return { reason: 'STORE_NOT_ASSIGNED', storeId: String(storeId) };
@@ -180,14 +217,15 @@ export function invitationPreview(invitation, { stores = [], accountState = 'NON
 }
 
 // Vista para el OWNER o un ADMIN (storeInvitations, reissueStoreInvitation). Sin token.
-export function invitationSummary(invitation, now = new Date()) {
+// `visibleStoreIds` (Set, o null para todas): el OWNER solo ve sus sucursales.
+export function invitationSummary(invitation, now = new Date(), { visibleStoreIds = null } = {}) {
   return {
     id: String(invitation._id),
     kind: invitation.kind,
     role: invitation.role,
     email: invitation.email,
     name: invitation.name ?? null,
-    storeIds: (invitation.storeIds ?? []).map(String),
+    storeIds: (invitation.storeIds ?? []).map(String).filter(id => !visibleStoreIds || visibleStoreIds.has(id)),
     status: invitation.status,
     expired: invitation.status === 'PENDING' && isInvitationExpired(invitation, now),
     expiresAt: invitation.expiresAt,

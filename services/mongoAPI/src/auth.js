@@ -246,6 +246,22 @@ async function authPayload(user, access, issued, refreshToken) {
   };
 }
 
+// Las mismas compuertas de Redis que revisa el login antes de abrir una sesión: un cambio de
+// contraseña a medias (passwordResetPendingKey) y la marca de cuenta desactivada
+// (inactiveUserKey). Sin Redis, SERVICE_UNAVAILABLE (SESSIONS).
+export async function sessionGates(redisClient, userId) {
+  if (!redisClient.isReady) throw sessionsUnavailable();
+  try {
+    const [resetPending, disabled] = await Promise.all([
+      redisClient.get(passwordResetPendingKey(userId)),
+      redisClient.get(inactiveUserKey(userId)),
+    ]);
+    return { resetPending: Boolean(resetPending), disabled: Boolean(disabled) };
+  } catch {
+    throw sessionsUnavailable();
+  }
+}
+
 // Sesión nueva de `user` exactamente como la del login: acceso de Neo4j, JWT, sesión en Redis y
 // una familia nueva de refresh tokens (un dispositivo), con LOGIN_SUCCESS. No valida
 // credenciales: quien la llama ya lo hizo (login, o la aceptación de una invitación de tienda,

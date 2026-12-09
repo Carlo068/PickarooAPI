@@ -47,7 +47,7 @@ function fixture({ transactions = false } = {}) {
   const Store = memoryCollection({ clock });
   const User = memoryCollection({ clock, unique: [['email']], newId: hexId });
   const collections = [StoreInvitation, Store, User];
-  const state = { graphDown: false, failGraphOnce: false, emailDown: false, rateLimited: new Set() };
+  const state = { graphDown: false, failGraphOnce: false, emailDown: false, rateLimited: new Set(), resetPending: new Set(), disabled: new Set(), beforeApply: null };
   const roles = new Map();
   const owns = new Set();
   const works = new Set();
@@ -63,9 +63,23 @@ function fixture({ transactions = false } = {}) {
     syncStores: async () => {},
     ensureUser: async (user, role) => {
       if (state.failGraphOnce) { state.failGraphOnce = false; throw new DomainError('Neo4j caído.', 'SERVICE_UNAVAILABLE', { service: 'RBAC' }); }
+      if (state.beforeApply) { const hook = state.beforeApply; state.beforeApply = null; hook(); }
       if (!roles.has(String(user.id))) roles.set(String(user.id), role);
     },
-    setStoreOwner: async (userId, storeId) => { roles.set(String(userId), 'OWNER'); owns.add(`${userId}>${storeId}`); },
+    // Como Neo4j: setStoreOwner (assignStoreOwner de un ADMIN) reemplaza a los dueños anteriores;
+    // addStoreOwnerIfUnowned solo agrega si nadie más es dueño.
+    setStoreOwner: async (userId, storeId) => {
+      for (const edge of [...owns]) if (edge.endsWith(`>${storeId}`)) owns.delete(edge);
+      roles.set(String(userId), 'OWNER');
+      owns.add(`${userId}>${storeId}`);
+    },
+    storeOwnerIds: async storeIds => new Map(storeIds.map(id => [id, [...owns].filter(e => e.endsWith(`>${id}`)).map(e => e.split('>')[0])]).filter(([, list]) => list.length)),
+    addStoreOwnerIfUnowned: async (userId, storeId) => {
+      if ([...owns].some(e => e.endsWith(`>${storeId}`) && e !== `${userId}>${storeId}`)) return false;
+      roles.set(String(userId), 'OWNER');
+      owns.add(`${userId}>${storeId}`);
+      return true;
+    },
     assignStore: async (userId, storeId) => { works.add(`${userId}>${storeId}`); },
     assignStoreStaffRole: async (userId, storeId, role) => { roles.set(String(userId), role); works.add(`${userId}>${storeId}`); },
     setRole: async (userId, role) => { roles.set(String(userId), role); },
@@ -104,6 +118,7 @@ function fixture({ transactions = false } = {}) {
       return { token: `jwt-${user._id}`, refreshToken: `refresh-${user._id}`, user: { id: String(user._id), email: user.email, role: user.role } };
     },
     revokeSessions: async userId => { revoked.push(String(userId)); },
+    sessionGates: async userId => ({ resetPending: state.resetPending.has(String(userId)), disabled: state.disabled.has(String(userId)) }),
     withUserLock: (_userId, work) => work(),
     requireAuth, forbidden,
     emitEvent: (event, ctx) => events.push({ event, ctx }),
@@ -127,7 +142,7 @@ function fixture({ transactions = false } = {}) {
 
   return {
     Query, Mutation, StoreInvitation, Store, User, state, roles, owns, works, sent, events, sessionsOpened, revoked, rateCalls,
-    invite, ownerInvite, tokensSentTo, reload, clock,
+    invite, ownerInvite, tokensSentTo, reload, clock, graph,
     advance: ms => { now = new Date(now.getTime() + ms); },
     ready: async () => { await Store.create([{ _id: S1, name: 'Frutas Éxito - Centro', isActive: false }, { _id: S2, name: 'Frutas Éxito - Norte', isActive: false }]); },
   };
@@ -228,6 +243,8 @@ describe('aceptar con contraseña (acceptStoreInvitation)', () => {
     const { token, invitation } = await f.ownerInvite({ userId: hexId() /* un id que ya no existe: no se usa */ });
     await f.User.create([{ _id: ownerId, name: 'Gabriela Hernández', email: invitation.email, emailVerified: true, isActive: true, role: 'OWNER' }]);
     f.roles.set(ownerId, 'OWNER');
+    await f.graph.setStoreOwner(ownerId, S1); // como lo dejó el alta: ya es su dueño
+    await f.graph.setStoreOwner(ownerId, S2);
     await f.Mutation.acceptStoreInvitation(null, { input: { token, name: 'Gabriela H.', password: 'Duena123456' } }, anonymous);
     const user = await f.User.findById(ownerId);
     assert.ok(verifyPassword('Duena123456', user.passwordHash));
@@ -291,6 +308,7 @@ describe('aceptar con contraseña (acceptStoreInvitation)', () => {
     await rejects(accept(f, token, { privacyNotice: { accepted: true, version: 'vieja' } }), 'VALIDATION_ERROR');
     assert.equal((await f.reload(invitation._id)).status, 'PENDING');
     assert.equal(f.User.docs.length, 0);
+    assert.ok(!f.rateCalls.some(c => c.action === 'invitation-accept-token'), 'un error de dedo no gasta los intentos del token');
   });
 
   test('choque de roles: una cuenta sin contraseña que es personal de otra tienda no se vuelve OWNER', async () => {
@@ -431,6 +449,7 @@ describe('aceptar con una cuenta existente (acceptStoreInvitationForAccount)', (
     const { ctx } = await withAccount(f, invitation);
     await rejects(acceptMine(f, token, ctx, null), 'VALIDATION_ERROR');
     await acceptMine(f, token, ctx);
+    f.advance(11 * 60_000); // pasada la ventana del doble envío
     await rejects(acceptMine(f, token, ctx), 'INVITATION_USED');
 
     const { token: late, invitation: lateInv } = await f.invite();
@@ -485,13 +504,15 @@ describe('reenvío y listado', () => {
     assert.ok(!JSON.stringify(f.events).includes(fresh));
   });
 
-  test('una pendiente ya enviada también se reenvía (intentos desde 1)', async () => {
+  test('una pendiente ya enviada también se reenvía; suma a los intentos (no los reinicia) y a reissueCount', async () => {
     const f = await readyFixture();
     const { invitation } = await f.invite({ emailAttempts: 9 });
     await reissue(f, invitation._id, admin);
     const saved = await f.reload(invitation._id);
-    assert.equal(saved.emailAttempts, 1);
+    assert.equal(saved.emailAttempts, 10);
+    assert.equal(saved.reissueCount, 1);
     assert.equal(f.tokensSentTo(invitation.email).length, 1);
+    assert.ok(f.rateCalls.some(c => c.action === 'invitation-reissue-id' && c.limit === 3 && c.subject === String(invitation._id)));
   });
 
   test('el OWNER reenvía las de empleados de sus sucursales; no las de otras ni la del OWNER', async () => {
@@ -547,5 +568,179 @@ describe('reenvío y listado', () => {
     await rejects(f.Query.storeInvitations(null, { storeId: OTHER_STORE }, ownerOf(S1)), 'FORBIDDEN', ext => assert.equal(ext.reason, 'STORE_NOT_ASSIGNED'));
     await rejects(f.Query.storeInvitations(null, { storeId: S1 }, anonymous), 'UNAUTHENTICATED');
     assert.deepEqual(await f.Query.storeInvitations(null, { storeId: 'x' }, admin), []);
+  });
+});
+
+describe('revisión de seguridad', () => {
+  const admin = sessionOf('ADMIN', 'ad'.padEnd(24, '0'));
+  const MINUTE = 60_000;
+
+  test('OWNER: una sucursal que un ADMIN transfirió a otro dueño no se recupera; la invitación sigue PENDING y no se escribe la contraseña', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.ownerInvite();
+    const newOwner = hexId();
+    await f.graph.setStoreOwner(newOwner, S2); // assignStoreOwner mientras la invitación esperaba
+    await rejects(f.Mutation.acceptStoreInvitation(null, { input: { token, name: 'Gabi', password: 'Segura12345' } }, anonymous), 'INVITATION_STORE_OWNER_CHANGED',
+      ext => assert.equal(ext.storeId, S2));
+    assert.equal((await f.reload(invitation._id)).status, 'PENDING');
+    assert.equal(f.User.docs.length, 0, 'se detecta antes de escribir la contraseña');
+    assert.deepEqual([...f.owns], [`${newOwner}>${S2}`]);
+    assert.deepEqual(eventsOf(f, 'STORE_INVITATION_ACCEPT_FAILED').map(e => e.metadata), [{ code: 'INVITATION_STORE_OWNER_CHANGED' }]);
+  });
+
+  test('OWNER: si la transferencia ocurre entre la revisión y Neo4j, la escritura condicionada lo detecta y devuelve el reclamo', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.ownerInvite();
+    const newOwner = hexId();
+    f.state.beforeApply = () => { f.owns.add(`${newOwner}>${S1}`); };
+    await rejects(f.Mutation.acceptStoreInvitation(null, { input: { token, name: 'Gabi', password: 'Segura12345' } }, anonymous), 'INVITATION_STORE_OWNER_CHANGED');
+    const saved = await f.reload(invitation._id);
+    assert.equal(saved.status, 'PENDING');
+    assert.equal(saved.acceptedUserId, undefined);
+    assert.ok(f.owns.has(`${newOwner}>${S1}`), 'el dueño nuevo conserva la sucursal');
+    assert.equal(f.sessionsOpened.length, 0);
+  });
+
+  test('OWNER con cuenta existente: tampoco le quita la sucursal al dueño actual', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.ownerInvite();
+    const [user] = await f.User.create([{ name: 'Gabi', email: invitation.email, emailVerified: true, isActive: true, role: 'CUSTOMER', passwordHash: hashPassword('Previa12345') }]);
+    const other = hexId();
+    await f.graph.setStoreOwner(other, S1);
+    await rejects(f.Mutation.acceptStoreInvitationForAccount(null, { token }, sessionOf('CUSTOMER', String(user._id))), 'INVITATION_STORE_OWNER_CHANGED');
+    assert.equal((await f.reload(invitation._id)).status, 'PENDING');
+    assert.ok(f.owns.has(`${other}>${S1}`));
+  });
+
+  test('cuenta desactivada y sin verificar: no se reactiva (INVITATION_ACCOUNT_EXISTS) ni cambia su contraseña', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    const oldHash = hashPassword('DelIntruso1');
+    const [user] = await f.User.create([{ name: 'Otro', email: invitation.email, emailVerified: false, isActive: false, role: 'CUSTOMER', passwordHash: oldHash }]);
+    assert.equal((await f.Query.storeInvitation(null, { token }, anonymous)).accountExists, true);
+    await rejects(accept(f, token), 'INVITATION_ACCOUNT_EXISTS');
+    const after = await f.User.findById(user._id);
+    assert.equal(after.isActive, false);
+    assert.equal(after.emailVerified, false);
+    assert.equal(after.passwordHash, oldHash);
+    assert.equal((await f.reload(invitation._id)).status, 'PENDING');
+  });
+
+  test('sin verificar que se desactiva entre la lectura y la escritura: no se reactiva y el reclamo se devuelve', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    const [user] = await f.User.create([{ name: 'Otro', email: invitation.email, emailVerified: false, isActive: true, role: 'CUSTOMER', passwordHash: hashPassword('DelIntruso1') }]);
+    const original = f.User.updateOne;
+    f.User.updateOne = async (filter, update) => {
+      f.User.updateOne = original;
+      f.User.docs.find(d => d._id === user._id).isActive = false; // un ADMIN la desactiva en medio
+      return original(filter, update);
+    };
+    await rejects(accept(f, token), 'SERVICE_UNAVAILABLE');
+    const after = await f.User.findById(user._id);
+    assert.equal(after.isActive, false);
+    assert.equal(after.emailVerified, false);
+    assert.equal((await f.reload(invitation._id)).status, 'PENDING');
+  });
+
+  test('reclamo abandonado (el proceso cayó antes de la cuenta): un ADMIN lo reenvía pasados 10 min; antes, o el OWNER, INVITATION_USED', async () => {
+    const f = await readyFixture();
+    const { token: old, invitation } = await f.invite();
+    await f.StoreInvitation.updateOne({ _id: invitation._id }, { $set: { status: 'ACCEPTED', acceptedAt: f.clock(), acceptedUserId: hexId(), completedAt: null } });
+    await rejects(accept(f, old), 'INVITATION_USED', () => {}, 'sin cuenta no se puede retomar');
+    f.advance(5 * MINUTE);
+    await rejects(f.Mutation.reissueStoreInvitation(null, { id: String(invitation._id) }, admin), 'INVITATION_USED');
+    f.advance(6 * MINUTE);
+    await rejects(f.Mutation.reissueStoreInvitation(null, { id: String(invitation._id) }, sessionOf('OWNER', hexId(), { ownedStoreIds: [S1, S2] })), 'INVITATION_USED');
+    const summary = await f.Mutation.reissueStoreInvitation(null, { id: String(invitation._id) }, admin);
+    assert.equal(summary.status, 'PENDING');
+    assert.equal(summary.acceptedAt, null);
+    const [fresh] = f.tokensSentTo(invitation.email);
+    await rejects(accept(f, old), 'INVITATION_NOT_FOUND');
+    await accept(f, fresh);
+    assert.ok((await f.reload(invitation._id)).completedAt);
+  });
+
+  test('una aceptación completada no se puede reenviar ni pasados 10 min', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    await accept(f, token);
+    f.advance(30 * MINUTE);
+    await rejects(f.Mutation.reissueStoreInvitation(null, { id: String(invitation._id) }, admin), 'INVITATION_USED');
+  });
+
+  test('retomar revisa otra vez la cuenta: desactivada o sin verificar → INVITATION_NOT_FOUND', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    f.state.failGraphOnce = true;
+    await rejects(accept(f, token), 'SERVICE_UNAVAILABLE');
+    const user = await f.User.findOne({ email: invitation.email });
+    await f.User.updateOne({ _id: user._id }, { $set: { isActive: false } });
+    await rejects(accept(f, token), 'INVITATION_NOT_FOUND');
+    await f.User.updateOne({ _id: user._id }, { $set: { isActive: true, emailVerified: false } });
+    await rejects(accept(f, token), 'INVITATION_NOT_FOUND');
+    assert.equal((await f.reload(invitation._id)).completedAt, null);
+    assert.equal(f.sessionsOpened.length, 0);
+  });
+
+  test('retomar aplica las compuertas de Redis del login y el choque de roles', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    f.state.failGraphOnce = true;
+    await rejects(accept(f, token), 'SERVICE_UNAVAILABLE');
+    const userId = String((await f.User.findOne({ email: invitation.email }))._id);
+    f.state.disabled.add(userId);
+    await rejects(accept(f, token), 'INVITATION_NOT_FOUND');
+    f.state.disabled.delete(userId);
+    f.state.resetPending.add(userId);
+    await rejects(accept(f, token), 'SERVICE_UNAVAILABLE', ext => assert.equal(ext.service, 'SESSIONS'));
+    f.state.resetPending.delete(userId);
+    f.roles.set(userId, 'ADMIN'); // alguien le cambió el rol en medio
+    await rejects(accept(f, token), 'INVITATION_ROLE_CONFLICT', ext => assert.equal(ext.currentRole, 'ADMIN'));
+    f.roles.set(userId, 'CUSTOMER');
+    await accept(f, token);
+    assert.ok((await f.reload(invitation._id)).completedAt);
+  });
+
+  test('doble envío con la misma contraseña: la segunda respuesta es otra sesión y no revoca la primera', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    await f.User.create([{ name: 'Eva', email: invitation.email, emailVerified: true, isActive: true, role: 'CUSTOMER', passwordHash: hashPassword('Previa12345') }]);
+    const user = await f.User.findOne({ email: invitation.email });
+    const ctx = sessionOf('CUSTOMER', String(user._id));
+    await f.Mutation.acceptStoreInvitationForAccount(null, { token, privacyNotice: PRIVACY }, ctx);
+    await f.Mutation.acceptStoreInvitationForAccount(null, { token, privacyNotice: PRIVACY }, ctx);
+    assert.equal(f.sessionsOpened.length, 2);
+    assert.deepEqual(f.revoked, [String(user._id)], 'solo la llamada que completó revocó');
+
+    const { token: fresh } = await f.invite();
+    await accept(f, fresh);
+    await accept(f, fresh);
+    assert.equal(eventsOf(f, 'STORE_INVITATION_ACCEPTED').length, 2);
+    assert.equal(f.revoked.length, 2);
+  });
+
+  test('si un reenvío cambió el token entre la lectura y el reclamo: INVITATION_NOT_FOUND (no USED)', async () => {
+    const f = await readyFixture();
+    const { token, invitation } = await f.invite();
+    const original = f.StoreInvitation.updateOne;
+    f.StoreInvitation.updateOne = async (filter, update) => {
+      f.StoreInvitation.updateOne = original;
+      await original({ _id: invitation._id }, { $set: { tokenHash: hashInvitationToken(createInvitationToken()) } }); // el reenvío gana
+      return original(filter, update);
+    };
+    await rejects(accept(f, token), 'INVITATION_NOT_FOUND');
+    assert.equal((await f.reload(invitation._id)).status, 'PENDING');
+  });
+
+  test('el OWNER solo ve sus sucursales en storeIds (listado y reenvío); el ADMIN todas', async () => {
+    const f = await readyFixture();
+    const { invitation } = await f.invite({ storeIds: [S1, OTHER_STORE] });
+    const owner = sessionOf('OWNER', hexId(), { ownedStoreIds: [S1] });
+    const [mine] = await f.Query.storeInvitations(null, { storeId: S1 }, owner);
+    assert.deepEqual(mine.storeIds, [S1]);
+    const [all] = await f.Query.storeInvitations(null, { storeId: S1 }, admin);
+    assert.deepEqual(all.storeIds, [S1, OTHER_STORE]);
+    assert.deepEqual((await f.Mutation.reissueStoreInvitation(null, { id: String(invitation._id) }, admin)).storeIds, [S1, OTHER_STORE]);
   });
 });
