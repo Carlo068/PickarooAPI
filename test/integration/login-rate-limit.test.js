@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fails, login, newUser, uid } from './client.js';
+import { fails, gql, login, newUser, uid } from './client.js';
 import { consumeLoginAttempt, refundLoginAttempt, loginRateLimitKey } from '../../services/mongoAPI/src/domain/login-rate-limit.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -44,11 +44,31 @@ test(`a registered email is limited after ${EMAIL_LIMIT} failed logins, even wit
   assert.ok(ext.retryAfterSeconds >= 1 && ext.retryAfterSeconds <= WINDOW_SECONDS);
 });
 
-test('an unknown email gets the same answers and the same RATE_LIMITED shape', async () => {
-  const email = `it-nadie-${uid()}@pickaroo.test`;
-  await exhaust(email);
-  const ext = await fails('RATE_LIMITED', LOGIN, attempt(email, WRONG));
-  assert.deepEqual(Object.keys(ext).sort(), ['code', 'retryAfterSeconds']);
+// Lo que el cliente puede distinguir de un RATE_LIMITED: el mensaje, las llaves de extensions (el
+// Gateway agrega serviceName y, fuera de producción, stacktrace a todo error) y los valores del contrato.
+async function rateLimitedAnswer(email, password) {
+  const res = await gql(LOGIN, attempt(email, password));
+  const [error] = res.errors ?? [];
+  assert.equal(error?.extensions?.code, 'RATE_LIMITED', JSON.stringify(res));
+  const ext = error.extensions;
+  return {
+    message: error.message,
+    keys: Object.keys(ext).sort(),
+    code: ext.code,
+    retryAfterSeconds: Number.isInteger(ext.retryAfterSeconds) && ext.retryAfterSeconds >= 1 && ext.retryAfterSeconds <= WINDOW_SECONDS,
+    field: ext.field ?? null,
+    serviceName: ext.serviceName ?? null,
+  };
+}
+
+test('an unknown email gets the same answers and the same RATE_LIMITED response as a registered one', async () => {
+  const user = await newUser('CUSTOMER');
+  const unknown = `it-nadie-${uid()}@pickaroo.test`;
+  await exhaust(user.email);
+  await exhaust(unknown);
+  const registered = await rateLimitedAnswer(user.email, WRONG);
+  assert.deepEqual(await rateLimitedAnswer(unknown, WRONG), registered);
+  assert.equal(registered.retryAfterSeconds, true);
 });
 
 test('a successful login does not count against the limit', async () => {
