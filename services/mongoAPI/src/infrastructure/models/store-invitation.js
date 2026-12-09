@@ -2,7 +2,9 @@
 //
 // Una por correo y solicitud: la del OWNER (representante legal) y una por empleado.
 // La liga lleva un token opaco; aquí solo su SHA-256. Aceptarla (fijar la contraseña,
-// o sumar el rol y las sucursales a una cuenta que ya existía) es PIC-149.
+// o sumar el rol y las sucursales a una cuenta que ya existía) es PIC-149: status ACCEPTED
+// con acceptedAt y acceptedUserId (la cuenta del correo invitado, no `userId`), y completedAt
+// cuando el rol y las sucursales quedaron en Neo4j.
 // El envío del correo se anota aquí (emailStatus): si falla, la aprobación no se
 // deshace y `npm run resend:store-invitations` lo reintenta con un token nuevo.
 
@@ -26,7 +28,8 @@ const storeInvitation = main({
   vehicleType: { type: String, default: null },
   driverLicenseNumber: { type: String, default: null },
   // OWNER nuevo: la cuenta creada al aprobar (sin contraseña). Cuenta existente: esa cuenta;
-  // la invitación le sumará el rol y las sucursales al aceptarla (PIC-149).
+  // la invitación le sumará el rol y las sucursales al aceptarla (PIC-149). Solo informativo:
+  // la aceptación busca la cuenta por el correo, nunca por este id.
   userId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   existingAccount: { type: Boolean, default: false },
   tokenHash: { type: String, required: true, select: false },
@@ -37,11 +40,20 @@ const storeInvitation = main({
   emailLastAttemptAt: { type: Date, default: null },
   emailSentAt: { type: Date, default: null },
   emailError: { type: String, default: null }, // solo el código (EMAIL_DELIVERY_UNAVAILABLE…)
+  reissueCount: { type: Number, default: 0 }, // reenvíos pedidos por el OWNER o un ADMIN (PIC-149)
+  // Aceptación (PIC-149).
+  acceptedAt: { type: Date, default: null },
+  acceptedUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  completedAt: { type: Date, default: null },
+  // Empleados: la versión del aviso de privacidad que aceptaron.
+  privacyNoticeVersion: { type: String, default: null },
+  privacyNoticeAcceptedAt: { type: Date, default: null },
 });
 
 storeInvitation.index({ applicationId: 1, email: 1 }, { unique: true, name: 'one_invitation_per_application_email' });
 storeInvitation.index({ tokenHash: 1 }, { unique: true });
 storeInvitation.index({ status: 1, emailStatus: 1, emailLastAttemptAt: 1 }); // reenvíos pendientes
 storeInvitation.index({ email: 1, status: 1 });
+storeInvitation.index({ storeIds: 1 }); // storeInvitations(storeId)
 
 export const StoreInvitation = mongoose.model('StoreInvitation', storeInvitation, 'store_invitations');

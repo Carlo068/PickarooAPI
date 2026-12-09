@@ -30,7 +30,7 @@ export const ERROR_CODES = {
     fields: [],
   },
   SERVICE_UNAVAILABLE: {
-    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde; PAYMENTS si Stripe no está configurado, no responde o rechazó la operación); conviene reintentar.',
+    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde; PAYMENTS si Stripe no está configurado, no responde o rechazó la operación; STORE_INVITATION si la cuenta cambió mientras se aceptaba una invitación); conviene reintentar.',
     fields: ['service?'],
   },
   RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
@@ -184,6 +184,18 @@ export const ERROR_CODES = {
   APPLICATION_INVALID_TRANSITION: {
     description: 'La revisión no puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está IN_REVIEW, o empezar a revisar una que no está SUBMITTED).',
     fields: ['from', 'to'],
+  },
+
+  // ---------- Invitaciones de tienda (PIC-149) ----------
+  INVITATION_NOT_FOUND: { description: 'La invitación no existe: el token no es válido, se reemplazó por uno más nuevo (reenvío) o la invitación se revocó.', fields: [] },
+  INVITATION_EXPIRED: { description: 'La invitación venció (7 días desde su último envío); el OWNER de la tienda o un ADMIN puede reenviarla.', fields: ['expiresAt'] },
+  INVITATION_USED: { description: 'La invitación ya se aceptó; es de un solo uso.', fields: [] },
+  INVITATION_ACCOUNT_EXISTS: { description: 'El correo de la invitación ya tiene una cuenta con contraseña: hay que iniciar sesión con ella y aceptar con acceptStoreInvitationForAccount.', fields: [] },
+  INVITATION_EMAIL_MISMATCH: { description: 'La sesión es de una cuenta con otro correo que el de la invitación; hay que iniciar sesión con la cuenta de ese correo.', fields: [] },
+  INVITATION_STORE_OWNER_CHANGED: { description: 'La sucursal `storeId` de una invitación de OWNER ya tiene otro dueño (un ADMIN la transfirió mientras la invitación esperaba): no se acepta y la invitación sigue pendiente. Un ADMIN debe resolverlo.', fields: ['storeId'] },
+  INVITATION_ROLE_CONFLICT: {
+    description: 'La cuenta ya tiene otro rol (`currentRole`) que no se puede cambiar por el de la invitación (`role`) sin afectar otras sucursales (p. ej. un ADMIN, o personal de otra tienda invitado con otro rol). Un ADMIN debe resolverlo.',
+    fields: ['currentRole', 'role'],
   },
 
   // ---------- Cuenta de pagos de la sucursal (Stripe Connect) ----------

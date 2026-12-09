@@ -1508,6 +1508,87 @@ type StoreApprovalResult {
 }
 
 # ============================================================
+# Invitaciones de la tienda aprobada (PIC-149)
+# La liga del correo es <CUSTOMER_WEB_URL>/invitacion/<token>: token de un solo uso que vence a
+# los 7 días; solo se guarda su SHA-256. Errores por extensions.code: INVITATION_NOT_FOUND,
+# INVITATION_EXPIRED, INVITATION_USED, INVITATION_ACCOUNT_EXISTS, INVITATION_EMAIL_MISMATCH,
+# INVITATION_ROLE_CONFLICT, INVITATION_STORE_OWNER_CHANGED.
+# ============================================================
+enum StoreInvitationKind { OWNER EMPLOYEE }
+enum StoreInvitationRole { OWNER MANAGER STAFF DELIVERY }
+enum StoreInvitationStatus { PENDING ACCEPTED REVOKED }
+enum StoreInvitationEmailStatus { PENDING SENT FAILED }
+
+"Sucursal de la invitación (inactiva hasta que el OWNER termine de configurarla)."
+type StoreInvitationStore {
+  id: ID!
+  name: String!
+}
+
+"Vista pública de una invitación (storeInvitation): qué tienda, qué rol y qué pedir."
+type StoreInvitationPreview {
+  kind: StoreInvitationKind!
+  role: StoreInvitationRole!
+  "El correo invitado: la cuenta que se crea o con la que hay que iniciar sesión."
+  email: String!
+  "Nombre que traía la solicitud, para precargar el formulario."
+  name: String
+  "Nombre comercial de la tienda."
+  tradeName: String
+  stores: [StoreInvitationStore!]!
+  "True: el correo ya tiene cuenta con contraseña; iniciar sesión y aceptar con acceptStoreInvitationForAccount. False: pedir nombre y contraseña y aceptar con acceptStoreInvitation."
+  accountExists: Boolean!
+  "True en empleados: hay que aceptar el aviso de privacidad para empleados (versión privacyNoticeVersion)."
+  privacyNoticeRequired: Boolean!
+  privacyNoticeVersion: String
+  expiresAt: DateTime!
+}
+
+input AcceptStoreInvitationInput {
+  token: String!
+  "De 1 a 120 caracteres."
+  name: String!
+  "Mismas reglas que el registro: al menos 10 caracteres (PASSWORD_TOO_SHORT), máximo 1024 (PASSWORD_TOO_LONG)."
+  password: String!
+  "Obligatorio si privacyNoticeRequired: { accepted: true, version: privacyNoticeVersion }."
+  privacyNotice: LegalConsentInput
+}
+
+"Invitación para el OWNER de la tienda o un ADMIN (sin token)."
+type StoreInvitation {
+  id: ID!
+  kind: StoreInvitationKind!
+  role: StoreInvitationRole!
+  email: String!
+  name: String
+  "Sucursales de la invitación; el OWNER solo ve las suyas."
+  storeIds: [ID!]!
+  status: StoreInvitationStatus!
+  "PENDING y ya vencida: se puede reenviar."
+  expired: Boolean!
+  expiresAt: DateTime!
+  emailStatus: StoreInvitationEmailStatus!
+  acceptedAt: DateTime
+  createdAt: DateTime!
+}
+
+extend type Query {
+  "Público (sin sesión): la invitación del token, para la página /invitacion/:token. Hasta 30 por hora por IP. Errores: INVITATION_NOT_FOUND (token inválido, reemplazado por un reenvío o revocado), INVITATION_EXPIRED (expiresAt), INVITATION_USED, RATE_LIMITED."
+  storeInvitation(token: String!): StoreInvitationPreview!
+  "Las invitaciones de una sucursal, la más antigua primero: su OWNER o un ADMIN. Errores: UNAUTHENTICATED, FORBIDDEN (STORE_NOT_ASSIGNED)."
+  storeInvitations(storeId: ID!): [StoreInvitation!]!
+}
+
+extend type Mutation {
+  "Público: acepta la invitación de un correo sin cuenta con contraseña (cuenta nueva, registro sin verificar o el OWNER que creó la aprobación). Fija nombre y contraseña, marca el correo verificado (la liga lo prueba), suma el rol y las sucursales y devuelve la sesión igual que login. Un solo uso: de dos aceptaciones simultáneas gana una; repetirla con la misma contraseña en los 10 minutos siguientes (doble envío) devuelve otra sesión. Hasta 10 por hora por IP y 5 por token (contados tras validar los datos). Errores: INVITATION_NOT_FOUND, INVITATION_EXPIRED, INVITATION_USED, INVITATION_ACCOUNT_EXISTS (iniciar sesión y usar acceptStoreInvitationForAccount), INVITATION_ROLE_CONFLICT (currentRole, role), INVITATION_STORE_OWNER_CHANGED (storeId: un ADMIN transfirió esa sucursal; la invitación sigue pendiente), PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG, VALIDATION_ERROR (name: REQUIRED, TOO_LONG; privacyNotice: REQUIRED, LEGAL_VERSION_MISMATCH), RATE_LIMITED, SERVICE_UNAVAILABLE (RBAC: Neo4j no disponible; si la invitación ya quedó aceptada, repetir con el mismo token y contraseña la completa)."
+  acceptStoreInvitation(input: AcceptStoreInvitationInput!): AuthPayload!
+  "Con sesión: acepta la invitación con la cuenta del mismo correo; solo suma el rol y las sucursales. Revoca las sesiones anteriores de la cuenta y devuelve una nueva (reemplazar los tokens). Errores: UNAUTHENTICATED, INVITATION_EMAIL_MISMATCH, INVITATION_NOT_FOUND, INVITATION_EXPIRED, INVITATION_USED, INVITATION_ROLE_CONFLICT, INVITATION_STORE_OWNER_CHANGED (storeId), VALIDATION_ERROR (privacyNotice), RATE_LIMITED, SERVICE_UNAVAILABLE (RBAC; repetir la completa)."
+  acceptStoreInvitationForAccount(token: String!, privacyNotice: LegalConsentInput): AuthPayload!
+  "Reenvía una invitación PENDING (vencida o no) con un token nuevo y 7 días más; el token anterior deja de servir. El OWNER, las de empleados de sus sucursales; un ADMIN, cualquiera. Un ADMIN también reenvía una ACCEPTED que quedó sin completar más de 10 minutos (vuelve a PENDING). Hasta 30 por hora por usuario y 3 por hora por invitación. Un correo que falla no es error: emailStatus FAILED. Errores: UNAUTHENTICATED, FORBIDDEN (STORE_NOT_ASSIGNED, PERMISSION_REQUIRED), INVITATION_NOT_FOUND, INVITATION_USED, RATE_LIMITED."
+  reissueStoreInvitation(id: ID!): StoreInvitation!
+}
+
+# ============================================================
 # Cuenta de pagos de la sucursal (Stripe Connect, PIC-165)
 # Nunca expone el id de la cuenta en Stripe ni su correo de contacto.
 # ============================================================

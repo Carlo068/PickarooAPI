@@ -73,12 +73,13 @@ import { createStoreApplicationDocumentAccess } from './infrastructure/store-app
 import { createStoreApplicationReviewResolvers } from './infrastructure/store-application-review-resolvers.js';
 import { createStoreApplicationProvisioning } from './infrastructure/store-application-provisioning.js';
 import { createStoreInvitationDelivery } from './infrastructure/store-application-invitations.js';
+import { createStoreInvitationResolvers } from './infrastructure/store-invitation-resolvers.js';
 import { buildChangesRequestedEmail, buildInvitationEmail, buildRejectedEmail } from './infrastructure/store-application-review-email-templates.js';
 import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
 import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { setupPayments } from './infrastructure/payments-setup.js';
-import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
+import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock, openUserSession, sessionGates } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
   acceptDeliveryDenial, releaseDeliveryDenial, reportLocationDenial,
@@ -807,6 +808,8 @@ const storeApplicationResolvers = createStoreApplicationResolvers({
   storage: storeApplicationStorage,
 });
 // Revisión de las solicitudes (store_applications:review) y alta de la tienda al aprobar.
+const transactions = createTransactionRunner(mongoose.connection);
+const storeInvitationDelivery = createStoreInvitationDelivery({ StoreInvitation, sendEmail: sendTransactionalEmail, buildEmail: buildInvitationEmail });
 const storeApplicationReviewResolvers = createStoreApplicationReviewResolvers({
   StoreApplication, User,
   authorize: ctx => requirePermission(ctx, PERMISSIONS.STORE_APPLICATIONS_REVIEW),
@@ -817,14 +820,34 @@ const storeApplicationReviewResolvers = createStoreApplicationReviewResolvers({
       assertReady: assertRbacReady,
       syncStores: rbac.syncStores, ensureUser: rbac.ensureUser, setStoreOwner: rbac.setStoreOwner, assignStore: rbac.assignStore,
     },
-    withTransaction: createTransactionRunner(mongoose.connection).withTransaction,
-    invitations: createStoreInvitationDelivery({ StoreInvitation, sendEmail: sendTransactionalEmail, buildEmail: buildInvitationEmail }),
+    withTransaction: transactions.withTransaction,
+    invitations: storeInvitationDelivery,
     emitEvent,
     newId: () => new mongoose.Types.ObjectId(),
   }),
   sendEmail: sendTransactionalEmail,
   emails: { changesRequested: buildChangesRequestedEmail, rejected: buildRejectedEmail },
   emitEvent,
+});
+// Invitaciones de la tienda aprobada (PIC-149): vista pública por token, aceptación (con
+// contraseña nueva o con la sesión de la cuenta del mismo correo) y reenvío por el OWNER o un ADMIN.
+const storeInvitationResolvers = createStoreInvitationResolvers({
+  StoreInvitation, Store, User,
+  graph: {
+    assertReady: assertRbacReady, getAccess: rbac.getAccess, syncStores: rbac.syncStores, ensureUser: rbac.ensureUser,
+    storeOwnerIds: rbac.storeOwnerIds, addStoreOwnerIfUnowned: rbac.addStoreOwnerIfUnowned,
+    assignStore: rbac.assignStore, assignStoreStaffRole: rbac.assignStoreStaffRole, setRole: rbac.setRole,
+  },
+  withTransaction: transactions.withTransaction,
+  delivery: storeInvitationDelivery,
+  enforceRateLimit: enforceAuthRateLimit,
+  hashPassword, verifyPassword,
+  openSession: (user, ctx) => openUserSession(redisClient, user, ctx),
+  revokeSessions: userId => revokeUserSessions(redisClient, userId),
+  sessionGates: userId => sessionGates(redisClient, userId),
+  withUserLock: (userId, work) => withUserLifecycleLock(redisClient, userId, work),
+  requireAuth, forbidden, emitEvent,
+  newId: () => new mongoose.Types.ObjectId(),
 });
 // Cuenta de pagos de cada sucursal (Stripe Connect). Sin Stripe configurado mongoAPI arranca
 // igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
@@ -1146,6 +1169,7 @@ const resolvers = {
     ...authResolvers.Query,
     ...storeApplicationResolvers.Query,
     ...storeApplicationReviewResolvers.Query,
+    ...storeInvitationResolvers.Query,
     ...storePaymentResolvers.Query,
 
     categories: () => Category.find().sort({ sortOrder: 1, name: 1 }).exec(),
@@ -1432,6 +1456,7 @@ const resolvers = {
     ...passwordRecoveryResolvers,
     ...storeApplicationResolvers.Mutation,
     ...storeApplicationReviewResolvers.Mutation,
+    ...storeInvitationResolvers.Mutation,
     ...storePaymentResolvers.Mutation,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);

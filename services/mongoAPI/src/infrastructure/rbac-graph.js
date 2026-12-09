@@ -225,6 +225,41 @@ export async function setStoreOwner(userId, storeId) {
   return row.previousOwnerIds.filter(Boolean);
 }
 
+// Dueños actuales de cada sucursal: Map storeId → [userId]. La aceptación de una invitación de
+// OWNER (PIC-149) lo revisa antes de reclamarla.
+export async function storeOwnerIds(storeIds) {
+  assertReady();
+  const rows = await readQuery(
+    `UNWIND $storeIds AS sid
+     MATCH (u:User)-[:OWNS]->(s:Store {id: sid})
+     RETURN s.id AS storeId, collect(DISTINCT u.id) AS ownerIds`,
+    { storeIds: storeIds.map(String) },
+  );
+  return new Map(rows.map(row => [row.storeId, row.ownerIds.filter(Boolean)]));
+}
+
+// Como setStoreOwner, pero sin quitarle la sucursal a nadie: OWNS y el rol OWNER solo si la
+// sucursal no tiene otro dueño (una invitación vieja no recupera una sucursal que un ADMIN ya
+// transfirió). Una sola escritura. true si quedó como dueño; false si la sucursal es de otro.
+export async function addStoreOwnerIfUnowned(userId, storeId) {
+  assertReady();
+  const [row] = await writeQuery(
+    `MATCH (u:User {id: $userId}) MATCH (s:Store {id: $storeId})
+     MATCH (ownerRole:Role {name: 'OWNER'})
+     OPTIONAL MATCH (other:User)-[:OWNS]->(s) WHERE other.id <> $userId
+     WITH u, s, ownerRole, count(other) AS others
+     WHERE others = 0
+     OPTIONAL MATCH (u)-[oldRole:HAS_ROLE]->(previous:Role) WHERE previous.name <> 'OWNER'
+     DELETE oldRole
+     WITH DISTINCT u, s, ownerRole
+     MERGE (u)-[:OWNS]->(s)
+     MERGE (u)-[:HAS_ROLE]->(ownerRole)
+     RETURN s.id AS store`,
+    { userId: String(userId), storeId: String(storeId) },
+  );
+  return Boolean(row);
+}
+
 // Seed helper: add the ownership edge only when the user's effective role is
 // already OWNER. Unlike setStoreOwner, this never changes an administrator's
 // role assignment or replaces another store owner.

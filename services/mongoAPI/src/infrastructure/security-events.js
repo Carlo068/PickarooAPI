@@ -128,6 +128,37 @@ export function storeProvisionedEvent({ applicationId, storeIds = [], ownerUserI
   };
 }
 
+// Invitación de tienda aceptada (PIC-149). Solo ids, rol y sucursales: ni correo ni nombre.
+// `newAccount`: la aceptación eligió la contraseña (cuenta nueva o sin contraseña).
+export function storeInvitationAcceptedEvent({ invitationId, applicationId, userId, role, storeIds = [], newAccount }) {
+  return {
+    type: 'STORE_INVITATION_ACCEPTED', category: CATEGORIES.SECURITY,
+    actorId: userId, actorRole: role,
+    targetType: 'StoreInvitation', targetId: invitationId,
+    reason: 'Invitación de tienda aceptada',
+    metadata: { invitationId: String(invitationId), applicationId: String(applicationId), role, storeIds: storeIds.map(String), newAccount: Boolean(newAccount) },
+  };
+}
+
+// Intento de aceptar una invitación rechazado. Solo el código del error: el token no viaja.
+export function storeInvitationAcceptFailedEvent({ code }) {
+  return {
+    type: 'STORE_INVITATION_ACCEPT_FAILED', category: CATEGORIES.SECURITY, success: false,
+    reason: 'Aceptación de invitación de tienda rechazada',
+    metadata: { code },
+  };
+}
+
+// Invitación reenviada con un token nuevo por el OWNER o un ADMIN (el actor sale de la sesión).
+export function storeInvitationReissuedEvent({ invitationId, applicationId }) {
+  return {
+    type: 'STORE_INVITATION_REISSUED', category: CATEGORIES.ADMIN,
+    targetType: 'StoreInvitation', targetId: invitationId,
+    reason: 'Invitación de tienda reenviada',
+    metadata: { invitationId: String(invitationId), applicationId: String(applicationId) },
+  };
+}
+
 export function storeOwnerChangedEvent({ storeId, storeName, userId, previousOwnerIds = [] }) {
   return {
     type: 'STORE_OWNER_CHANGED', category: CATEGORIES.ADMIN,
