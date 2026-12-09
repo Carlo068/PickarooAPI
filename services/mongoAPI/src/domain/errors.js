@@ -30,7 +30,7 @@ export const ERROR_CODES = {
     fields: [],
   },
   SERVICE_UNAVAILABLE: {
-    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde); conviene reintentar.',
+    description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde; PAYMENTS si Stripe no está configurado, no responde o rechazó la operación); conviene reintentar.',
     fields: ['service?'],
   },
   RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
@@ -185,6 +185,10 @@ export const ERROR_CODES = {
     description: 'La revisión no puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está IN_REVIEW, o empezar a revisar una que no está SUBMITTED).',
     fields: ['from', 'to'],
   },
+
+  // ---------- Cuenta de pagos de la sucursal (Stripe Connect) ----------
+  PAYMENT_ACCOUNT_REQUIRED: { description: 'La sucursal aún no tiene cuenta de pagos conectada; primero hay que iniciar el onboarding (createStorePaymentOnboardingSession).', fields: [] },
+  PAYMENT_ACCOUNT_OWNER_CHANGED: { description: 'La cuenta de pagos de la sucursal la abrió otro propietario (la sucursal cambió de dueño); el propietario actual no puede continuar su onboarding ni abrir su panel. Todavía no hay herramienta para reiniciarla (intervención manual).', fields: [] },
 
   // ---------- Generados por Apollo Server ----------
   INTERNAL_SERVER_ERROR: { description: 'Error inesperado del servidor (no es una regla de negocio).', fields: [], source: 'apollo' },

@@ -6,7 +6,10 @@ import { ApolloServer } from '@apollo/server';
 import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { ApolloGateway, IntrospectAndCompose, RemoteGraphQLDataSource } from '@apollo/gateway';
-import { gatewayPort, subgraphList, includeStacktrace, corsOptions, composeRetries } from './config.js';
+import { gatewayPort, subgraphList, includeStacktrace, corsOptions, composeRetries, trustedProxyHops } from './config.js';
+import { clientContext } from './client-context.js';
+import { forwardClientHeaders } from './request-headers.js';
+import { STRIPE_ACCOUNTS_WEBHOOK_PATH, MAX_WEBHOOK_BODY, webhookTargetUrl, createStripeWebhookProxy } from './stripe-webhook-proxy.js';
 
 const port = gatewayPort();
 // Catálogo/órdenes (mongoAPI) y, si AUDIT_ENABLED no es false, la bitácora (auditAPI).
@@ -15,17 +18,9 @@ const subgraphs = subgraphList();
 // Propaga al subgrafo el JWT del cliente y, para la bitácora, su IP y User-Agent.
 class AuthenticatedDataSource extends RemoteGraphQLDataSource {
   willSendRequest({ request, context }) {
-    if (context.authorization) request.http.headers.set('authorization', context.authorization);
-    if (context.clientIp) request.http.headers.set('x-forwarded-for', context.clientIp);
-    if (context.userAgent) request.http.headers.set('user-agent', context.userAgent);
+    forwardClientHeaders(request, context);
   }
 }
-
-const clientContext = async ({ req }) => ({
-  authorization: req.headers.authorization,
-  clientIp: String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() || req.socket.remoteAddress,
-  userAgent: req.headers['user-agent'],
-});
 
 // El Gateway agrega los microservicios locales (subgraphs) en un supergrafo.
 function buildServer(httpServer) {
@@ -57,8 +52,13 @@ for (let attempt = 1; ; attempt++) {
 }
 
 const app = express();
+// Use a numeric trust boundary. In Render the ingress appends the visitor address
+// at the right end of X-Forwarded-For; local direct requests trust no proxy by default.
+app.set('trust proxy', trustedProxyHops());
 // Health check sin autenticación ni dependencias (Render lo consulta con un GET simple).
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+// Webhooks de Stripe: antes de GraphQL y con el cuerpo crudo (la firma va sobre los bytes exactos).
+app.post(STRIPE_ACCOUNTS_WEBHOOK_PATH, express.raw({ type: () => true, limit: MAX_WEBHOOK_BODY }), createStripeWebhookProxy({ targetUrl: webhookTargetUrl() }));
 // GraphQL en la raíz, igual que antes (los clientes apuntan a http://host:4000/).
 app.use('/', cors(corsOptions()), express.json({ limit: '50mb' }), expressMiddleware(server, { context: clientContext }));
 httpServer.on('request', app);

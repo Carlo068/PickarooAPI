@@ -1,6 +1,6 @@
 const DEFAULT_CUSTOMER_WEB_URL = 'https://pickaroo-web.onrender.com';
 
-function customerWebUrl() {
+export function customerWebUrl() {
   return (process.env.CUSTOMER_WEB_URL || DEFAULT_CUSTOMER_WEB_URL).trim().replace(/\/+$/, '');
 }
 

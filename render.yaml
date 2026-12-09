@@ -14,6 +14,9 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Render appends the visitor address to X-Forwarded-For; Express trusts only this ingress hop.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       - key: JWT_SECRET # un solo valor para los tres procesos
         generateValue: true
       - key: MONGODB_URI
@@ -57,6 +60,15 @@ services:
       # de tienda; sin ella el servicio arranca pero el alta de tiendas responde SERVICE_UNAVAILABLE. Nunca definir
       # STORE_APPLICATION_ALLOW_DEV_KEY aquí. Cambiarla deja ilegibles los datos ya cifrados.
       - key: STORE_APPLICATION_ENCRYPTION_KEY
+        sync: false
+      # Stripe Connect (README, "Pagos con Stripe Connect"). Sin SECRET_STRIPE_KEY el servicio arranca y los pagos
+      # responden SERVICE_UNAVAILABLE. La publicable, del mismo modo (test/live) que la secreta. El secreto de firma es
+      # el del destino de eventos "thin" que apunta a https://<api>/webhooks/stripe/accounts.
+      - key: SECRET_STRIPE_KEY
+        sync: false
+      - key: PUBLISHABLE_STRIPE_KEY
+        sync: false
+      - key: STRIPE_ACCOUNTS_WEBHOOK_SECRET
         sync: false
       # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
       # en el panel de Render, RABBITMQ_URL y SCYLLA_HOST/PORT/USERNAME/PASSWORD/KEYSPACE/TLS.
@@ -106,8 +118,12 @@ services:
         sync: false
       - key: SEED_DELIVERY2_PASSWORD
         sync: false
+      - key: SEED_HUERTA_OWNER_PASSWORD
+        sync: false
       - key: SEED_HUERTA_MANAGER_PASSWORD
         sync: false
       - key: SEED_HUERTA_STAFF_PASSWORD
+        sync: false
+      - key: SEED_HUERTA_DELIVERY_PASSWORD
         sync: false
       # Opcional: CORS_ORIGIN con los orígenes del dashboard separados por comas (vacío = abierto).

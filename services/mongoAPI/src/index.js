@@ -77,6 +77,7 @@ import { buildChangesRequestedEmail, buildInvitationEmail, buildRejectedEmail } 
 import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
 import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
+import { setupPayments } from './infrastructure/payments-setup.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
 import {
   PERMISSIONS, DEFAULT_ROLE, hasPermission, inStoreScope, canViewOrder, orderStatusDenial, canSeeStatusActor,
@@ -825,6 +826,11 @@ const storeApplicationReviewResolvers = createStoreApplicationReviewResolvers({
   emails: { changesRequested: buildChangesRequestedEmail, rejected: buildRejectedEmail },
   emitEvent,
 });
+// Cuenta de pagos de cada sucursal (Stripe Connect). Sin Stripe configurado mongoAPI arranca
+// igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
+const storePaymentResolvers = setupPayments({
+  redisClient, withLock: withRedisLeaseLock, emitEvent, category: CATEGORIES.ADMIN, requireAuth, deny,
+});
 
 // Cambia el estado de una orden (valida quién puede y la transición, y repone
 // stock al cancelar). El cambio y su entrada en statusHistory son UNA escritura
@@ -1140,6 +1146,7 @@ const resolvers = {
     ...authResolvers.Query,
     ...storeApplicationResolvers.Query,
     ...storeApplicationReviewResolvers.Query,
+    ...storePaymentResolvers.Query,
 
     categories: () => Category.find().sort({ sortOrder: 1, name: 1 }).exec(),
     category: (_, { id }) => Category.findById(id).exec(),
@@ -1425,6 +1432,7 @@ const resolvers = {
     ...passwordRecoveryResolvers,
     ...storeApplicationResolvers.Mutation,
     ...storeApplicationReviewResolvers.Mutation,
+    ...storePaymentResolvers.Mutation,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);
       const email = input.email.trim().toLowerCase();
@@ -1959,5 +1967,5 @@ console.log(`🛒 Subgrafo Pickaroo (catálogo + órdenes) listo en: ${url}`);
 
 if (process.env.SEED === 'true') {
   const { seed } = await import('./infrastructure/seed.js');
-  await seed({ User, Category, Product, Package, Store });
+  await seed({ User, Category, Product, Package, Store, Order, locationStore });
 }

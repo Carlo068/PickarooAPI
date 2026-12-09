@@ -376,6 +376,39 @@ La respuesta (`StoreApprovalResult`) trae `storeIds`, `ownerUserId`, `provisioni
 
 **Correos que fallan.** Un envío fallido no deshace la aprobación: queda en la invitación (`emailStatus: FAILED`, `emailAttempts`, `emailError` con el código) y en `notices` (`EMAIL_DELIVERY_FAILED`). `npm run resend:store-invitations` (`src/resend-store-invitations.js`) reenvía las `FAILED` y las `PENDING` que llevan más de 10 minutos sin intento (el proceso cayó entre crear y enviar), hasta 10 intentos por invitación. Cada envío genera un **token nuevo** con una escritura condicionada al anterior (de dos envíos simultáneos de la misma invitación solo sale uno) y renueva los 7 días. Imprime solo conteos y termina con código 1 si algún envío falló; usa `MONGODB_URI`, `RESEND_API_KEY` y `MAIL_FROM_EMAIL`. En Render se agenda como Cron Job, igual que la retención (p. ej. cada hora).
 
+### Pagos con Stripe Connect: cuenta de cada sucursal (PIC-165)
+
+Cada sucursal cobra con su propia **cuenta conectada** de Stripe (Accounts v2). La plataforma cobra con cargos de destino (PIC-166, aún no existe: hoy nada cobra dinero), así que la cuenta solo **recibe transferencias** (configuración `recipient`, capacidad `stripe_balance.stripe_transfers`) y Pickaroo paga las comisiones y asume las pérdidas (`fees_collector` y `losses_collector` = `application`). Panel `express`, país `mx`, moneda `mxn`; sin configuración `merchant`, sin `card_payments` y nunca el `type` de las cuentas v1. La versión de la API la fija el SDK (`stripe` 23.x, `2026-11-18.endive`).
+
+| Operación | Quién | Qué hace |
+|---|---|---|
+| `storePaymentAccount(storeId)` | el OWNER de la sucursal o `stores:manage` | Estado guardado, sin llamar a Stripe (funciona sin Stripe configurado). |
+| `createStorePaymentOnboardingSession(storeId)` | **solo** el OWNER de la sucursal | Crea la cuenta si aún no existe y abre una sesión de los componentes incrustados (`account_onboarding`, `notification_banner`, `account_management`, `payouts` y `payments`, este sin reembolsos, disputas ni capturas: los maneja la plataforma). Devuelve `clientSecret`, `publishableKey` y `expiresAt`. |
+| `createStorePaymentDashboardLink(storeId)` | **solo** el OWNER de la sucursal | Liga al panel Express (`v2.core.accountLinks`, caso `account_dashboard`); si vence, Stripe regresa a `CUSTOMER_WEB_URL` + `/sucursal/pagos` (la página llega en PIC-167). Sin cuenta: `PAYMENT_ACCOUNT_REQUIRED`. |
+| `refreshStorePaymentAccount(storeId)` | el OWNER de la sucursal o `stores:manage` | Relee la cuenta en Stripe y guarda su estado. |
+
+- **Autorización:** la sesión y la liga dan acceso a la identidad y a los datos bancarios del negocio, así que ni ADMIN las abre (`FORBIDDEN`, `STORE_NOT_ASSIGNED`). Se comprueba antes de buscar la sucursal, que no necesita estar activa. Si la sucursal cambió de dueño, el nuevo no continúa la cuenta del anterior: `PAYMENT_ACCOUNT_OWNER_CHANGED`. Todavía no hay herramienta para reiniciarla: requiere intervención manual en la base. Un registro pendiente (sin cuenta) del anterior sí se descarta.
+- **Una cuenta por sucursal y modo** (colección `store_payment_accounts`, índice único `{ storeId, livemode }` y único parcial en `stripeAccountId`). Bajo un lock de Redis por sucursal se guarda primero un registro pendiente con una `creationKey` aleatoria y los parámetros congelados (correo del propietario, nombre de la sucursal); luego se crea la cuenta con esa `creationKey` como `idempotencyKey`, así que un reintento tras un corte o un timeout recibe la misma cuenta. Ante un rechazo definitivo de Stripe (4xx salvo 409 y 429) el registro pendiente se borra y el siguiente intento usa otra llave; ante red, 5xx o 429 se conserva. Los registros se leen siempre por el modo de la llave: una cuenta de pruebas nunca se reusa en producción.
+- **Estado:** `transfersStatus` y `payoutsStatus` (`ACTIVE`, `PENDING`, `RESTRICTED`, `REJECTED`, `UNSUPPORTED`) salen de `configuration.recipient.capabilities.stripe_balance`; `requirementsDue` es `requirements.summary.minimum_deadline.status` en `currently_due` o `past_due`; `cardPaymentsEnabled` = pagos configurados, transferencias activas y cuenta abierta. Nunca se exponen el id de la cuenta en Stripe, el correo de contacto ni la `creationKey`.
+- **Errores de Stripe:** nunca llegan al cliente: `SERVICE_UNAVAILABLE` con `service: PAYMENTS`; el registro guarda solo `type`, `code`, `status` y `requestId`.
+- **Bitácora:** `STORE_PAYMENT_ACCOUNT_CREATED` y `STORE_PAYMENT_CAPABILITY_CHANGED` (categoría ADMIN; solo ids y estados).
+
+**Variables** (raíz `.env` o el panel de Render):
+
+| Variable | Notas |
+|---|---|
+| `SECRET_STRIPE_KEY` | `sk_test_…` / `sk_live_…` (o restringida `rk_…`). Sin ella mongoAPI arranca con un aviso y las mutaciones de pagos responden `SERVICE_UNAVAILABLE` (`PAYMENTS`); el estado se sigue consultando. Mal formada, o live con `NODE_ENV` distinto de `production`, cuenta como no configurada (con un error en el registro, nunca la llave). El modo (`livemode`) sale de esta llave. |
+| `PUBLISHABLE_STRIPE_KEY` | `pk_…` del **mismo modo** que la secreta; si no, el onboarding responde `SERVICE_UNAVAILABLE`. |
+| `STRIPE_ACCOUNTS_WEBHOOK_SECRET` | `whsec_…` del destino de eventos de las cuentas. Sin él no arranca el receptor de webhooks (el estado se actualiza solo con `refreshStorePaymentAccount`). |
+| `PORT_WEBHOOKS` | Puerto del receptor de mongoAPI (4002), solo en `127.0.0.1`. El Gateway reenvía a `WEBHOOKS_MONGO_URL` (por omisión `http://127.0.0.1:${PORT_WEBHOOKS}`). |
+
+**Webhook.** mongoAPI escucha en `127.0.0.1:PORT_WEBHOOKS` (solo con la llave secreta y el secreto de firma; si no puede escuchar lo registra y la API sigue) y el Gateway publica `POST /webhooks/stripe/accounts`: reenvía los bytes exactos con `content-type` y `stripe-signature`, devuelve el estado de mongoAPI y, si no responde, 503 para que Stripe reintente. La firma se verifica con `stripe.parseEventNotification` (eventos *thin* v2): firma inválida 400; tipo que no interesa o cuenta desconocida 200; fallo al procesar 500. Cada evento solo avisa: se relee la cuenta y se guarda su estado actual, así que los duplicados y el desorden no hacen daño. Configuración en el Dashboard de Stripe:
+
+1. **Antes de la primera cuenta**, en el perfil de la plataforma de Connect (*Platform profile*), aceptar la responsabilidad por las pérdidas de las cuentas conectadas (*loss liability*): las cuentas se crean con `losses_collector: application`.
+2. Crear un destino de eventos (*Workbench → Event destinations*) con alcance **"Your account"**, formato de evento **thin**, tipo webhook y URL `https://<api>/webhooks/stripe/accounts` (la URL pública del Gateway).
+3. Suscribir: `v2.core.account[requirements].updated`, `v2.core.account[configuration.recipient].capability_status_updated`, `v2.core.account[configuration.recipient].updated`, `v2.core.account.updated` y `v2.core.account.closed`.
+4. Copiar su secreto de firma a `STRIPE_ACCOUNTS_WEBHOOK_SECRET`. En local, la CLI de Stripe puede reenviar los eventos thin a `localhost:4000/webhooks/stripe/accounts`; usa entonces el secreto que imprime la CLI.
+
 ### Autorización: roles en Neo4j (`domain/access.js`, `infrastructure/rbac-graph.js`)
 
 ```
@@ -553,7 +586,7 @@ Los campos de `extensions` están en camelCase y los marcados con `?` son opcion
 | `EMAIL_NOT_VERIFIED` | La contraseña es correcta pero el correo de la cuenta aún no se verificó; se puede pedir el reenvío del correo de verificación. Solo se devuelve con la contraseña correcta. | — |
 | `INVALID_REFRESH_TOKEN` | El refresh token no existe, venció, fue revocado, es de una familia ya cerrada o su cuenta está desactivada (no se distingue a propósito); hay que iniciar sesión con la contraseña. | — |
 | `REFRESH_TOKEN_REUSED` | Se presentó un refresh token ya canjeado fuera de la ventana de gracia (posible robo): se revocó su familia completa (el token vigente y sus sesiones); hay que iniciar sesión con la contraseña. | — |
-| `SERVICE_UNAVAILABLE` | Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor o bitácora); conviene reintentar. `canAccessRoute` lo responde con `service: RBAC` si Neo4j no está disponible (falla cerrado: nunca `true` sin el grafo). | `service?` |
+| `SERVICE_UNAVAILABLE` | Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o pagos: `service: PAYMENTS` si Stripe no está configurado, no responde o rechazó la operación); conviene reintentar. `canAccessRoute` lo responde con `service: RBAC` si Neo4j no está disponible (falla cerrado: nunca `true` sin el grafo). | `service?` |
 
 **Validación y datos**
 
@@ -658,6 +691,13 @@ Los campos de `extensions` están en camelCase y los marcados con `?` son opcion
 | `APPLICATION_NOT_FOUND` | Revisión: la solicitud `id` no existe (o el id no es válido). | `id` |
 | `APPLICATION_INVALID_TRANSITION` | Revisión: no se puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está `IN_REVIEW`). El envío del solicitante sigue usando `INVALID_STATUS_TRANSITION`. | `from`, `to` |
 
+**Cuenta de pagos de la sucursal (Stripe Connect)**
+
+| Código | Significado | Campos de `extensions` |
+|---|---|---|
+| `PAYMENT_ACCOUNT_REQUIRED` | La sucursal aún no tiene cuenta de pagos conectada; primero hay que iniciar el onboarding (`createStorePaymentOnboardingSession`). | — |
+| `PAYMENT_ACCOUNT_OWNER_CHANGED` | La cuenta de pagos la abrió otro propietario (la sucursal cambió de dueño); el actual no puede continuar su onboarding ni abrir su panel. Todavía no hay herramienta para reiniciarla (intervención manual). | — |
+
 **Generados por Apollo Server**
 
 | Código | Significado | Campos de `extensions` |
@@ -687,7 +727,7 @@ Notas por código:
 
 - `INVALID_CREDENTIALS` cubre usuario/correo inexistentes, contraseña incorrecta o cuenta desactivada con el mismo código a propósito. `EMAIL_NOT_VERIFIED` solo sale en `login` cuando la contraseña es correcta, la cuenta está activa y el correo sin verificar; con contraseña incorrecta sigue siendo `INVALID_CREDENTIALS` (sin enumeración de usuarios). `UNAUTHENTICATED` queda para "no hay sesión válida": el cliente canjea su refresh token una vez y reintenta; si no tiene o el canje falla, va al login.
 - `INVALID_REFRESH_TOKEN` y `REFRESH_TOKEN_REUSED` solo los devuelve `refreshToken`; en los dos casos el cliente borra los tokens guardados y va al login. `REFRESH_TOKEN_REUSED` indica que el token pudo haberse copiado (se presentó fuera de la ventana de gracia con su familia viva): la app puede avisar que se cerró la sesión de ese dispositivo por seguridad. Un token de una familia ya cerrada da `INVALID_REFRESH_TOKEN`, sin alerta. En cambio, ante `SERVICE_UNAVAILABLE` el cliente conserva el refresh token y reintenta con espera creciente.
-- `NOT_FOUND.entity` es uno de `USER`, `STORE`, `ADDRESS`, `CATEGORY`, `PRODUCT`, `PACKAGE`, `DISCOUNT`, `ORDER` o `SHOPPING_LIST`; `ITEM_UNAVAILABLE.itemType`, `PRODUCT` o `PACKAGE`; `INVALID_NAME.entity` e `INVALID_PRICE.entity`, `PRODUCT` o `PACKAGE`; `INVALID_QUANTITY.context`, `ORDER_LINE`, `PACKAGE_ITEM` o `CART`; `SERVICE_UNAVAILABLE.service`, `SESSIONS`, `CART`, `RBAC`, `LOCATION` o `AUDIT_LOG`.
+- `NOT_FOUND.entity` es uno de `USER`, `STORE`, `ADDRESS`, `CATEGORY`, `PRODUCT`, `PACKAGE`, `DISCOUNT`, `ORDER` o `SHOPPING_LIST`; `ITEM_UNAVAILABLE.itemType`, `PRODUCT` o `PACKAGE`; `INVALID_NAME.entity` e `INVALID_PRICE.entity`, `PRODUCT` o `PACKAGE`; `INVALID_QUANTITY.context`, `ORDER_LINE`, `PACKAGE_ITEM` o `CART`; `SERVICE_UNAVAILABLE.service`, `SESSIONS`, `CART`, `RBAC`, `LOCATION`, `AUDIT_LOG` o `PAYMENTS`.
 - `VALIDATION_ERROR` es la validación de Mongoose al guardar. `violations` es `[{ field, rule }]`; `rule` es el código de dominio cuando la regla viene del dominio (p. ej. `INVALID_PRICE`, `INVALID_STOCK`) o el tipo de Mongoose (`required`, `min`, `max`, `enum`, `user defined`…).
 - Una clave única repetida (índice de MongoDB, error E11000) llega como `EMAIL_ALREADY_REGISTERED` si el campo es `email` y como `DUPLICATE_VALUE` con `field` en los demás casos.
 - `QUOTE_EXPIRED`, `QUOTE_MISMATCH` y `PRICE_CHANGED` traen `newQuote` (`quoteId`, `expiresAt`, `subtotal`, `discountTotal`, `deliveryFee`, `total` e `items`) para reconfirmar sin otra consulta. `CART_HAS_UNAVAILABLE_ITEMS.unavailable` es `[{ productId, packageId, reason, availableQuantity }]` con `reason` en `DELETED`, `INACTIVE`, `OUT_OF_STOCK`, `INSUFFICIENT_STOCK` u `OTHER_STORE`.
@@ -1018,7 +1058,7 @@ mongoAPI **nunca** escribe en ScyllaDB: publica cada evento en la cola durable `
 | Categoría | Eventos |
 |---|---|
 | `SECURITY` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (con el motivo real), `LOGOUT`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `SESSION_REVOKED`, `ACCESS_DENIED` (operación y motivo), `RBAC_UNAVAILABLE`, `TOKEN_REFRESHED` (`familyId`, `jti` nuevo), `REFRESH_FAILED` (con el motivo real), `REFRESH_REUSED` (`familyId`), `SESSIONS_REVOKED` (`logoutAllDevices`) |
-| `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED`; alta de tiendas (solo ids): `STORE_APPLICATION_SUBMITTED`, `STORE_APPLICATION_DOCUMENT_ACCESSED`, `STORE_APPLICATION_REVIEW_STARTED`, `STORE_APPLICATION_CHANGES_REQUESTED`, `STORE_APPLICATION_REJECTED`, `STORE_APPLICATION_APPROVED`, `STORE_PROVISIONED` |
+| `ADMIN` | `USER_REGISTERED`, `ROLE_CHANGED`, `STORE_ASSIGNMENT_CHANGED`, `SESSIONS_REVOKED` (cambio de rol o de sucursales; sesiones y familias de refresh tokens revocadas), `STORE_CREATED`, `STORE_UPDATED`; alta de tiendas (solo ids): `STORE_APPLICATION_SUBMITTED`, `STORE_APPLICATION_DOCUMENT_ACCESSED`, `STORE_APPLICATION_REVIEW_STARTED`, `STORE_APPLICATION_CHANGES_REQUESTED`, `STORE_APPLICATION_REJECTED`, `STORE_APPLICATION_APPROVED`, `STORE_PROVISIONED`; cuenta de pagos de la sucursal (solo ids y estados): `STORE_PAYMENT_ACCOUNT_CREATED`, `STORE_PAYMENT_CAPABILITY_CHANGED` |
 | `CATALOG` | `CATEGORY_CREATED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED` (cambios `{ from, to }`, p. ej. precio), `PRODUCT_ACTIVE_CHANGED`, `STOCK_SET`, `DISCOUNT_ADDED`, `DISCOUNT_REMOVED`, `PACKAGE_CREATED`, `PACKAGE_UPDATED`, `PACKAGE_ACTIVE_CHANGED` |
 | `ORDER` | `ORDER_CREATED`, `ORDER_STATUS_CHANGED` (`from → to` y quién), `ORDER_REJECTED` (`PRICE_CHANGED`, `QUOTE_*`, `CART_*`, `MIXED_STORES`, `STORE_MISMATCH`, stock insuficiente), `DELIVERY_ACCEPTED` y `DELIVERY_RELEASED` (objetivo la orden; `metadata.driverId` es el repartidor que la aceptó o al que se le quitó) |
 
@@ -1203,6 +1243,8 @@ NEO4J_PASSWORD=pickaroo123
 
 `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` y `CLOUDINARY_API_SECRET` sirven a las imágenes públicas del catálogo y a los documentos privados de las solicitudes de alta de tienda. Sin ellas mongoAPI arranca igual; la carga de documentos responde `SERVICE_UNAVAILABLE` (`service: STORE_APPLICATION_DOCUMENTS`).
 
+`SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET` y `PORT_WEBHOOKS` configuran los pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect"). Sin ellas mongoAPI arranca igual y las mutaciones de pagos responden `SERVICE_UNAVAILABLE` (`service: PAYMENTS`).
+
 Opcionales: `CACHE_TTL_PRODUCT` (120), `CACHE_TTL_USER` (3600), `DRIVER_LOCATION_TTL_SECONDS` (600; vida de la última ubicación del repartidor, entero de 1 a 86400: cualquier otro valor usa el de 600) y `CACHE_DEBUG=true`.
 
 `npm run migrate` (desde la raíz) aplica las migraciones de datos con este mismo `MONGODB_URI`, sin arrancar la API. No hace falta en el uso normal: mongoAPI las corre al arrancar.
@@ -1231,11 +1273,16 @@ Crear **`gateway/.env`** solo para ejecutar el gateway directamente sin el prelo
 
 ```dotenv
 PORT_GATEWAY=4000
+TRUST_PROXY_HOPS=0
 PORT_CAMPAMENTOS=4001
 PORT_AUDITORIA=4003
 ```
 
+`PORT_WEBHOOKS` (4002) es el puerto del receptor de webhooks de Stripe de mongoAPI: el Gateway le reenvía `POST /webhooks/stripe/accounts` (o a `WEBHOOKS_MONGO_URL`, si se define). Debe ser el mismo valor en los dos procesos.
+
 `PORT_CAMPAMENTOS` conserva un nombre del boilerplate, pero configura el puerto de mongoAPI. Con `npm run dev`, un solo `.env` raíz se comparte entre procesos; los archivos por servicio solo completan valores ausentes.
+
+`TRUST_PROXY_HOPS` configura cuántos proxies numéricos se confían en el Gateway. Para peticiones directas locales se usa `0`, por lo que el valor recibido en `X-Forwarded-For` no cambia la IP del socket. En Render la plantilla declara `1`: Render agrega la IP visitante al final de la cadena y Express calcula `req.ip` desde el proxy inmediato hacia el cliente. El Gateway reenvía esa IP resuelta como un solo valor a los subgrafos; no se debe leer manualmente el primer elemento ni habilitar `trust proxy=true`. La configuración admite enteros de `0` a `8` y el proceso falla al iniciar si el valor no es válido. Si cambia la topología de ingreso de Render, verifica la cadena real antes de modificar el número.
 
 ### Levantar servicios
 
@@ -1279,6 +1326,7 @@ Ejecuta las pruebas unitarias de configuración (`gateway/test/`, `services/audi
 | Gateway GraphQL | `http://localhost:4000/` |
 | Subgrafo mongoAPI | `http://localhost:4001/graphql` |
 | Subgrafo auditAPI | `http://localhost:4003/graphql` |
+| Webhooks de Stripe (receptor de mongoAPI) | `http://127.0.0.1:4002/webhooks/stripe/accounts` (público: `http://localhost:4000/webhooks/stripe/accounts`) |
 | MongoDB | `localhost:27017`, base recomendada `pickaroodb` |
 | RabbitMQ AMQP | `localhost:5672` |
 | Panel RabbitMQ | `http://localhost:15672/` |
@@ -1300,7 +1348,7 @@ npm run test:integration
 
 Prueban la API completa por HTTP, a través de un Gateway propio y con los usuarios del seed: inicio de sesión por rol, el modelo RBAC en Neo4j (restricciones, `MenuNode`, `CAN_ACCESS` de cada ruta, `canAccessRoute` y `myMenu` por rol, y que `scripts/init-rbac.cql` deja el mismo catálogo que `bootstrapRbac`), refresh tokens (rotación, ventana de gracia, reutilización, canjes simultáneos, vencimiento, cierre de sesión por dispositivo y en todos, revocación por cambios de acceso, TTL de cada clave en Redis), permisos por familia y por sucursal, catálogo, carrito y compra con cotización, ciclo de pedidos, reparto (entregas disponibles, aceptaciones simultáneas, una entrega activa por repartidor, liberar, la ruta del repartidor asignado), ubicación del repartidor (quién reporta y quién lee, validación, límite de 1 por segundo, TTL, un solo reloj con puntos guardados del futuro, borrado al entregar o cancelar, que la bitácora no se llene y la escritura atómica en Redis), bitácora, el marketplace (catálogo, carrito, compras, permisos y reportes por sucursal) y la migración de `storeId` (corre `migrate.js` dos veces contra `pickaroodb_it`). Están en `test/integration/` (fuera de `services/mongoAPI/test/`, así `npm test` sigue siendo rápido y sin Docker) y usan el ejecutor integrado de Node. Una corrida tarda alrededor de minuto y medio (la prueba de vencimiento del refresh token espera a que caduque).
 
-- **Qué arranca:** su propia copia de mongoAPI, auditAPI y el Gateway como procesos `node` (sin `--watch`) en los puertos 5001, 5003 y 5000, con la base `pickaroodb_it` sembrada (`SEED=true`), un `JWT_SECRET` nuevo en cada corrida, `REFRESH_TTL_SECONDS=10` (para probar el vencimiento), `REFRESH_REUSE_GRACE_SECONDS=2` (para probar lo que pasa después de la ventana), `DRIVER_LOCATION_TTL_SECONDS=120` (distinto del de 600 para comprobar que la clave usa el configurado) y la base lógica 1 de Redis (la 0 es la del dev). Neo4j, RabbitMQ (cola `eventos-seguridad`) y ScyllaDB son los mismos contenedores. La configuración va en el entorno de cada proceso: no lee ni escribe archivos `.env`. La contraseña de MongoDB sale de `docker-compose.yml` (o de `IT_MONGO_PASSWORD`) y no se imprime. Espera el `Seed OK` y a que el Gateway responda; al terminar, también si una prueba falla o con Ctrl+C, detiene sus procesos. Los puertos se cambian con `IT_GATEWAY_PORT`, `IT_MONGOAPI_PORT` e `IT_AUDITAPI_PORT`.
+- **Qué arranca:** su propia copia de mongoAPI, auditAPI y el Gateway como procesos `node` (sin `--watch`) en los puertos 5001, 5003 y 5000, con la base `pickaroodb_it` sembrada (`SEED=true`), un `JWT_SECRET` nuevo en cada corrida, `REFRESH_TTL_SECONDS=10` (para probar el vencimiento), `REFRESH_REUSE_GRACE_SECONDS=2` (para probar lo que pasa después de la ventana), `DRIVER_LOCATION_TTL_SECONDS=120` (distinto del de 600 para comprobar que la clave usa el configurado) y la base lógica 1 de Redis (la 0 es la del dev). Neo4j, RabbitMQ (cola `eventos-seguridad`) y ScyllaDB son los mismos contenedores. La configuración va en el entorno de cada proceso: no lee ni escribe archivos `.env`. La contraseña de MongoDB sale de `docker-compose.yml` (o de `IT_MONGO_PASSWORD`) y no se imprime. Espera el `Seed OK` y a que el Gateway responda; al terminar, también si una prueba falla o con Ctrl+C, detiene sus procesos. Los puertos se cambian con `IT_GATEWAY_PORT`, `IT_MONGOAPI_PORT` e `IT_AUDITAPI_PORT`. Sin `STRIPE_*` ni `WEBHOOKS_*` (los pagos quedan desactivados) y con `PORT_WEBHOOKS` en 5002 (`IT_WEBHOOKS_PORT`), donde nada escucha: el webhook que llega al Gateway de pruebas responde 503.
 - **No toca los datos del dev:** puede correr con `npm run dev` levantado. Antes y después compara los documentos por colección de `pickaroodb`, las sucursales en Neo4j y que el Gateway de `:4000` responda; si algo cambió, la corrida falla (usar la app del dev mientras corre también lo marcaría).
 - **Limpieza:** borra de Neo4j los nodos `User` y `Store` con los ids de `pickaroodb_it`; de Redis, las sesiones (por `jti`), los refresh tokens con sus marcas de usado, sus registros de gracia y sus familias, carritos, cotizaciones, ubicaciones del repartidor (`driver:loc:<orderId>`), pedidos recientes y copias de caché de esos ids; y elimina `pickaroodb_it`. Si una corrida anterior quedó a medias, limpia sus restos al empezar. El catálogo RBAC de Neo4j (roles, permisos, rutas y menú) es compartido: el mongoAPI de pruebas lo vuelve a escribir igual al arrancar, y la prueba del script lo aplica dos veces y termina con `bootstrapRbac`.
 - **Lo que no se limpia:** las filas de auditoría en ScyllaDB (la bitácora es inmutable) y los mensajes de RabbitMQ. El auditAPI del dev y el de pruebas consumen la misma cola y escriben en la misma ScyllaDB, así que cualquiera de los dos puede guardar un evento de la corrida; las pruebas de bitácora consultan hasta que aparece.
@@ -1332,20 +1380,23 @@ En una base vacía crea dos negocios independientes del marketplace:
 
 - La sucursal `CARNYFRUT Centro`, con tarifa de reparto de $35 y envío gratuito desde $400 después de descuentos.
 - La sucursal `Frutería La Huerta` (Calle Libertad 450, Col. Obrera), con tarifa de reparto de $25 y envío gratuito desde $250.
-- Ocho usuarios de demostración (contraseñas solo de desarrollo). El seed asigna la contraseña también a usuarios demo ya existentes que no tengan una.
+- Diez usuarios de demostración (contraseñas solo de desarrollo). El seed asigna la contraseña también a usuarios demo ya existentes que no tengan una.
 
-  | Correo | Rol | Sucursal (`WORKS_AT`) | Contraseña | Variable para cambiarla |
+  | Correo | Rol | Sucursal / acceso | Contraseña | Variable para cambiarla |
   |---|---|---|---|---|
   | `admin@carnyfrut.mx` | ADMIN | todas (`scope:all_stores`) | `Admin1234` | `SEED_ADMIN_PASSWORD` |
   | `gerente@carnyfrut.mx` | MANAGER | CARNYFRUT Centro | `Manager1234` | `SEED_MANAGER_PASSWORD` |
   | `empleado@carnyfrut.mx` | STAFF | CARNYFRUT Centro | `Staff1234` | `SEED_STAFF_PASSWORD` |
   | `repartidor@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY_PASSWORD` |
   | `repartidor2@carnyfrut.mx` | DELIVERY | CARNYFRUT Centro | `Delivery1234` | `SEED_DELIVERY2_PASSWORD` |
+  | `dueno@lahuerta.mx` | OWNER | Frutería La Huerta (`OWNS`) | `Owner1234` | `SEED_HUERTA_OWNER_PASSWORD` |
   | `gerente@lahuerta.mx` | MANAGER | Frutería La Huerta | `Manager1234` | `SEED_HUERTA_MANAGER_PASSWORD` |
   | `empleado@lahuerta.mx` | STAFF | Frutería La Huerta | `Staff1234` | `SEED_HUERTA_STAFF_PASSWORD` |
+  | `repartidor@lahuerta.mx` | DELIVERY | Frutería La Huerta | `Delivery1234` | `SEED_HUERTA_DELIVERY_PASSWORD` |
   | `cliente@demo.mx` | CUSTOMER (con dirección predeterminada) | — | `Cliente1234` | `SEED_CUSTOMER_PASSWORD` |
 
-- En Neo4j, los ocho usuarios con su rol y el personal asignado a su sucursal (`WORKS_AT`). Un rol ya existente en el grafo no se cambia. Si Neo4j no está arriba durante el seed, el personal queda sin sucursal hasta volver a ejecutarlo.
+- En Neo4j, los diez usuarios con su rol, el personal asignado a su sucursal (`WORKS_AT`) y el propietario de La Huerta (`OWNS`). Un rol ya existente en el grafo no se cambia. Si Neo4j no está arriba durante el seed, el personal queda sin sucursal hasta volver a ejecutarlo.
+- Catorce pedidos de demostración idempotentes: uno por cada estado permitido en cada sucursal. No reservan ni descuentan inventario; incluyen direcciones de ejemplo para entrega y dos pedidos `IN_DELIVERY` (uno por tienda) con repartidor y ubicación en Redis. Al volver a ejecutar el seed, la ubicación se renueva respetando el TTL configurado.
 - Cuatro categorías globales: Carnes, Frutas, Verduras y Abarrotes.
 - En CARNYFRUT Centro: once productos y un paquete familiar para carne asada con ocho productos; una promoción del 15% incrustada en el producto Plátano.
 - En Frutería La Huerta: seis productos de Frutas y Verduras (manzana, naranja, aguacate, jitomate, chile jalapeño y papa) y el paquete "Canasta para guacamole y salsa" con tres de ellos.
@@ -1666,9 +1717,10 @@ El repositorio incluye `render.yaml` (Blueprint) con esto ya definido; también 
 | `STORE_APPLICATION_ENCRYPTION_KEY` | base64 de 32 bytes (`openssl rand -base64 32`) | Cifra la CLABE y la identificación de las solicitudes de alta de tienda. Sin ella el servicio arranca pero el alta de tiendas responde `SERVICE_UNAVAILABLE` (no definir `STORE_APPLICATION_ALLOW_DEV_KEY` en producción: se ignora). Guardarla aparte; cambiarla deja ilegibles los datos ya cifrados. |
 | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | credenciales de Cloudinary | Imágenes del catálogo y documentos privados del alta de tiendas. Sin ellas la carga de documentos responde `SERVICE_UNAVAILABLE` y no se puede enviar una solicitud. La retención de documentos es un Cron Job aparte (sección "Documentos de la solicitud"). |
 | `SEED` | `true` solo en el primer despliegue; después `false` | Carga los datos de demostración (la sección 11 explica las cuentas). Es idempotente, pero no hace falta repetirlo. |
-| `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
+| `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD`, `SEED_MANAGER_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_DELIVERY_PASSWORD`, `SEED_DELIVERY2_PASSWORD`, `SEED_HUERTA_OWNER_PASSWORD`, `SEED_HUERTA_MANAGER_PASSWORD`, `SEED_HUERTA_STAFF_PASSWORD`, `SEED_HUERTA_DELIVERY_PASSWORD` | una contraseña propia por cada una | **Obligatorias con `SEED=true` y `NODE_ENV=production`**: las contraseñas de demostración del README son públicas, así que en producción el seed no las usa. Si falta alguna, el seed se omite por completo (no crea ningún dato), registra un error con las variables que faltan y el servidor sigue arrancando; basta definirlas y redesplegar. |
 | `GATEWAY_COMPOSE_RETRIES` | opcional | Intentos de composición inicial del Gateway, uno cada 2 s. Por omisión 15 y, con `NODE_ENV=production`, 90 (~3 min, el arranque en frío de las bases alojadas). |
 | `CORS_ORIGIN` | orígenes separados por comas | Sin definir, CORS queda abierto. Ejemplo: la URL del dashboard. Se ignora la barra final de cada origen. |
+| `SECRET_STRIPE_KEY`, `PUBLISHABLE_STRIPE_KEY`, `STRIPE_ACCOUNTS_WEBHOOK_SECRET` | llaves y secreto de firma de Stripe | Pagos con Stripe Connect (sección 2, "Pagos con Stripe Connect"): la publicable del mismo modo que la secreta; el secreto de firma, el del destino de eventos que apunta a `https://<api>/webhooks/stripe/accounts`. Sin la secreta el servicio arranca y los pagos responden `SERVICE_UNAVAILABLE`. |
 | `SUBGRAPH_MONGO_URL`, `SUBGRAPH_AUDIT_URL` | opcionales | Solo si los subgrafos no están en el mismo contenedor. Por omisión `http://localhost:4001/graphql` y `http://localhost:4003/graphql`. |
 
 El resto de variables (TTL, caché, etc.) mantiene sus valores por omisión; la plantilla raíz y las plantillas heredadas por servicio las documentan.

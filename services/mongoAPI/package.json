@@ -21,6 +21,7 @@
     "mongoose": "^8.2.0",
     "neo4j-driver": "^5.28.3",
     "redis": "^6.3.0",
-    "redis-om": "^0.4.7"
+    "redis-om": "^0.4.7",
+    "stripe": "^23.3.0"
   }
 }

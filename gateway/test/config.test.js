@@ -2,7 +2,7 @@
 // subgrafos, auditoría opcional, stacktrace y CORS. No levanta ningún servidor.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { auditEnabled, gatewayPort, subgraphList, includeStacktrace, corsOptions, composeRetries } from '../config.js';
+import { auditEnabled, gatewayPort, subgraphList, includeStacktrace, corsOptions, composeRetries, trustedProxyHops } from '../config.js';
 
 describe('gatewayPort', () => {
   test('PORT_GATEWAY > PORT (Render) > 4000', () => {
@@ -10,6 +10,26 @@ describe('gatewayPort', () => {
     assert.equal(gatewayPort({ PORT: '10000' }), 10000);
     assert.equal(gatewayPort({ PORT: '10000', PORT_GATEWAY: '4100' }), 4100);
     assert.equal(gatewayPort({ PORT: 'abc' }), 4000);
+  });
+});
+
+describe('trustedProxyHops', () => {
+  test('trusts the Render ingress in production and no proxy for direct local traffic', () => {
+    assert.equal(trustedProxyHops({ NODE_ENV: 'production' }), 1);
+    assert.equal(trustedProxyHops({ NODE_ENV: 'development' }), 0);
+    assert.equal(trustedProxyHops({}), 0);
+  });
+
+  test('accepts a bounded explicit hop count', () => {
+    assert.equal(trustedProxyHops({ TRUST_PROXY_HOPS: '0' }), 0);
+    assert.equal(trustedProxyHops({ TRUST_PROXY_HOPS: ' 2 ' }), 2);
+    assert.equal(trustedProxyHops({ TRUST_PROXY_HOPS: '8' }), 8);
+  });
+
+  test('rejects invalid, negative, fractional, and excessive hop counts', () => {
+    for (const value of ['-1', '1.5', '9', 'true', 'abc']) {
+      assert.throws(() => trustedProxyHops({ TRUST_PROXY_HOPS: value }), /TRUST_PROXY_HOPS must be an integer from 0 to 8/);
+    }
   });
 });
 
