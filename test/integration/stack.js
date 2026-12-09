@@ -336,6 +336,8 @@ export async function cleanup(config) {
         } catch { /* otra forma de valor: no es nuestra */ }
       }
     }
+    // Contadores del límite de intentos de login (auth-login:<ip|email>:<sha256>): la base lógica es solo de pruebas.
+    for await (const batch of redis.scanIterator({ MATCH: 'auth-login:*', COUNT: 500 })) keys.push(...[batch].flat());
     let removed = 0;
     for (let i = 0; i < keys.length; i += 500) removed += await redis.del(keys.slice(i, i + 500));
     return { removed, left: await redis.dbSize() };
@@ -374,7 +376,7 @@ export async function cleanup(config) {
 // webhooks al receptor del dev.
 export function childEnv(config, extra) {
   const base = { ...env };
-  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_|STORE_APPLICATION_|CLOUDINARY_|STRIPE_|SECRET_STRIPE_|PUBLISHABLE_STRIPE_|WEBHOOKS_)/.test(k)) delete base[k];
+  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_|STORE_APPLICATION_|CLOUDINARY_|STRIPE_|SECRET_STRIPE_|PUBLISHABLE_STRIPE_|WEBHOOKS_|LOGIN_RATE_LIMIT_)/.test(k)) delete base[k];
   return {
     ...base,
     DOTENV_CONFIG_PATH: path.join(os.tmpdir(), 'pickaroo-it-no-dotenv'),
@@ -393,6 +395,13 @@ export function childEnv(config, extra) {
     RABBITMQ_QUEUE: config.queue,
     // Alta de tiendas con la llave de desarrollo pública (store-application.test.js calcula el mismo HMAC).
     STORE_APPLICATION_ALLOW_DEV_KEY: 'true',
+    // Límite de intentos de login (PIC-156): todas las pruebas llegan desde la misma IP, así que el de
+    // IP va muy por encima de lo que suma una corrida (el alcance por IP se prueba con los scripts
+    // directamente, login-rate-limit.test.js). 3 por correo basta para probarlo con pocos intentos, y
+    // la limpieza borra los contadores, así una corrida no bloquea a la siguiente.
+    LOGIN_RATE_LIMIT_EMAIL_MAX: '3',
+    LOGIN_RATE_LIMIT_IP_MAX: '1000',
+    LOGIN_RATE_LIMIT_WINDOW_SECONDS: '600',
     ...extra,
   };
 }

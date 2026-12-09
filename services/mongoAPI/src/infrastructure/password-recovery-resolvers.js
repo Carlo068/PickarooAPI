@@ -8,6 +8,7 @@ import {
   PASSWORD_RECOVERY_IP_LIMIT, PASSWORD_RECOVERY_TTL_MS, PASSWORD_RESET_IP_LIMIT,
   PASSWORD_RESET_TOKEN_LIMIT,
 } from '../domain/password-recovery.js';
+import { clearLoginEmailLimit } from '../domain/login-rate-limit.js';
 import { passwordResetPendingKey } from './session-access.js';
 import { passwordRecoveryCompletedEvent, passwordRecoveryFailedEvent, passwordRecoveryRequestedEvent } from './security-events.js';
 
@@ -105,7 +106,7 @@ export function createPasswordRecoveryResolvers({
           passwordResetTokenHash: tokenHash,
           passwordResetExpiresAt: { $gt: new Date() },
           isActive: true,
-        }).select('_id role +passwordResetTokenHash +passwordResetExpiresAt');
+        }).select('_id role email +passwordResetTokenHash +passwordResetExpiresAt');
         if (!current) {
           record(passwordRecoveryFailedEvent(), ctx);
           return false;
@@ -131,6 +132,10 @@ export function createPasswordRecoveryResolvers({
             return false;
           }
           credentialChanged = true;
+          // La recuperación es la salida de una cuenta bloqueada por intentos de login (PIC-156).
+          await clearLoginEmailLimit(redisClient, current.email).catch(() => {
+            console.warn('No se pudo borrar el límite de intentos de login tras recuperar una contraseña.');
+          });
           const refreshedUser = await User.findById(current._id);
           if (refreshedUser) await cacheUser(refreshedUser);
           record(passwordRecoveryCompletedEvent({ user: current }), ctx);

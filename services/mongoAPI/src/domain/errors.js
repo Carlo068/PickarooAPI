@@ -33,7 +33,7 @@ export const ERROR_CODES = {
     description: 'Un servicio de apoyo no responde (sesiones, carrito, roles, ubicación del repartidor, bitácora o alta de tiendas: STORE_APPLICATION, también si falta su llave de cifrado; STORE_APPLICATION_DOCUMENTS si falta la configuración de Cloudinary o no responde; PAYMENTS si Stripe no está configurado, no responde o rechazó la operación; STORE_INVITATION si la cuenta cambió mientras se aceptaba una invitación); conviene reintentar.',
     fields: ['service?'],
   },
-  RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
+  RATE_LIMITED: { description: 'Se excedió el límite de solicitudes de autenticación (también los intentos fallidos de login por IP o por correo, igual si el correo existe o no; o el correo de una solicitud de alta de tienda está bloqueado por códigos incorrectos); esperar `retryAfterSeconds` antes de intentar de nuevo.', fields: ['retryAfterSeconds'] },
 
   // ---------- Validación y datos ----------
   VALIDATION_ERROR: {

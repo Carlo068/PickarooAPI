@@ -607,6 +607,10 @@ type Mutation {
   setPortfolioActive(id: ID!, active: Boolean!): Portfolio!
   saveHomeBanner(input: HomeBannerInput!): HomeBanner!
   setHomeBannerActive(id: ID!, active: Boolean!): HomeBanner!
+
+  """
+  Inicia sesión con correo y contraseña. Público. Errores: INVALID_CREDENTIALS (correo inexistente, contraseña incorrecta o cuenta desactivada; no se distingue), EMAIL_NOT_VERIFIED (solo con la contraseña correcta), RATE_LIMITED con retryAfterSeconds (demasiados intentos fallidos desde la IP o para el correo; misma respuesta si el correo existe o no) y SERVICE_UNAVAILABLE (SESSIONS o RATE_LIMIT: Redis no responde; reintentar).
+  """
   login(input: LoginInput!): AuthPayload!
 
   """
