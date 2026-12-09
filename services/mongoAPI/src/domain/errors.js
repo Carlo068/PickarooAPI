@@ -180,6 +180,11 @@ export const ERROR_CODES = {
     fields: ['reason'],
   },
   DOCUMENT_NOT_UPLOADED: { description: 'La solicitud no tiene ese documento cargado (`kind`, `branchIndex`).', fields: ['kind', 'branchIndex'] },
+  APPLICATION_NOT_FOUND: { description: 'La solicitud de alta de tienda `id` no existe (o el id no es válido).', fields: ['id'] },
+  APPLICATION_INVALID_TRANSITION: {
+    description: 'La revisión no puede mover la solicitud de `from` a `to` (p. ej. aprobar una que no está IN_REVIEW, o empezar a revisar una que no está SUBMITTED).',
+    fields: ['from', 'to'],
+  },
 
   // ---------- Cuenta de pagos de la sucursal (Stripe Connect) ----------
   PAYMENT_ACCOUNT_REQUIRED: { description: 'La sucursal aún no tiene cuenta de pagos conectada; primero hay que iniciar el onboarding (createStorePaymentOnboardingSession).', fields: [] },

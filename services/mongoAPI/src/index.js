@@ -13,7 +13,7 @@ import { includeApolloStacktraces } from '../../../scripts/apollo-error-policy.m
 import { uploadCatalogImage } from './infrastructure/cloudinary.js';
 import { isInWindow, validateWindow, validateBannerTarget, sortByOrder, activeCatalogGroups, catalogGroupView } from './domain/promotion-content.js';
 
-import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, StoreApplication, StoreApplicationVerification, models } from './infrastructure/models/index.js';
+import { User, Category, Product, Package, Store, Order, ShoppingList, CommercialCollection, Portfolio, HomeBanner, PickupSlot, StoreApplication, StoreApplicationVerification, StoreInvitation, models } from './infrastructure/models/index.js';
 import { ONE_ACTIVE_DELIVERY_INDEX } from './infrastructure/models/order.js';
 import {
   Product as ProductEntity,
@@ -69,6 +69,13 @@ import { createStoreApplicationResolvers } from './infrastructure/store-applicat
 import { createStoreApplicationCipher, resolveStoreApplicationKey } from './infrastructure/store-application-crypto.js';
 import { buildStoreApplicationCodeEmail } from './infrastructure/store-application-email-template.js';
 import { createStoreApplicationStorage } from './infrastructure/store-application-storage.js';
+import { createStoreApplicationDocumentAccess } from './infrastructure/store-application-document-access.js';
+import { createStoreApplicationReviewResolvers } from './infrastructure/store-application-review-resolvers.js';
+import { createStoreApplicationProvisioning } from './infrastructure/store-application-provisioning.js';
+import { createStoreInvitationDelivery } from './infrastructure/store-application-invitations.js';
+import { buildChangesRequestedEmail, buildInvitationEmail, buildRejectedEmail } from './infrastructure/store-application-review-email-templates.js';
+import { createTransactionRunner } from './infrastructure/mongo-transaction.js';
+import { assertRbacReady } from './infrastructure/rbac.service.js';
 import { runMigrations } from './infrastructure/migrations.js';
 import { setupPayments } from './infrastructure/payments-setup.js';
 import { createAuthContext, createAuthResolvers, requireAuth, requirePermission, requireSelfOrPermission, forbidden, revokeUserSessions, withUserLifecycleLock } from './auth.js';
@@ -799,6 +806,26 @@ const storeApplicationResolvers = createStoreApplicationResolvers({
   emitEvent,
   storage: storeApplicationStorage,
 });
+// Revisión de las solicitudes (store_applications:review) y alta de la tienda al aprobar.
+const storeApplicationReviewResolvers = createStoreApplicationReviewResolvers({
+  StoreApplication, User,
+  authorize: ctx => requirePermission(ctx, PERMISSIONS.STORE_APPLICATIONS_REVIEW),
+  documentAccess: createStoreApplicationDocumentAccess({ StoreApplication, storage: storeApplicationStorage, emitEvent }),
+  provisioning: createStoreApplicationProvisioning({
+    StoreApplication, Store, User, StoreInvitation,
+    graph: {
+      assertReady: assertRbacReady,
+      syncStores: rbac.syncStores, ensureUser: rbac.ensureUser, setStoreOwner: rbac.setStoreOwner, assignStore: rbac.assignStore,
+    },
+    withTransaction: createTransactionRunner(mongoose.connection).withTransaction,
+    invitations: createStoreInvitationDelivery({ StoreInvitation, sendEmail: sendTransactionalEmail, buildEmail: buildInvitationEmail }),
+    emitEvent,
+    newId: () => new mongoose.Types.ObjectId(),
+  }),
+  sendEmail: sendTransactionalEmail,
+  emails: { changesRequested: buildChangesRequestedEmail, rejected: buildRejectedEmail },
+  emitEvent,
+});
 // Cuenta de pagos de cada sucursal (Stripe Connect). Sin Stripe configurado mongoAPI arranca
 // igual y las mutaciones de pagos responden SERVICE_UNAVAILABLE (PAYMENTS).
 const storePaymentResolvers = setupPayments({
@@ -1118,6 +1145,7 @@ const resolvers = {
   Query: {
     ...authResolvers.Query,
     ...storeApplicationResolvers.Query,
+    ...storeApplicationReviewResolvers.Query,
     ...storePaymentResolvers.Query,
 
     categories: () => Category.find().sort({ sortOrder: 1, name: 1 }).exec(),
@@ -1403,6 +1431,7 @@ const resolvers = {
     ...authResolvers.Mutation, // login, refreshToken, logout, logoutAllDevices
     ...passwordRecoveryResolvers,
     ...storeApplicationResolvers.Mutation,
+    ...storeApplicationReviewResolvers.Mutation,
     ...storePaymentResolvers.Mutation,
     registerCustomer: async (_, { input }, ctx) => {
       await enforceAuthRateLimit('register', ctx, 5);

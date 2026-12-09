@@ -642,6 +642,26 @@ type Mutation {
   removeStoreApplicationDocument(token: String!, kind: StoreApplicationDocumentKind!, branchIndex: Int): StoreApplication!
 
   """
+  Revisión (store_applications:review): SUBMITTED → IN_REVIEW; anota al revisor. Errores: APPLICATION_NOT_FOUND, APPLICATION_INVALID_TRANSITION (from, to), SERVICE_UNAVAILABLE (STORE_APPLICATION: cambió mientras se guardaba, reintentar), UNAUTHENTICATED, FORBIDDEN.
+  """
+  startStoreApplicationReview(id: ID!): StoreApplicationReview!
+
+  """
+  Revisión (store_applications:review): IN_REVIEW → CHANGES_REQUESTED con los motivos (al menos uno, hasta 30; mensaje de hasta 1000 caracteres) y correo al solicitante con los motivos y la liga al estado de su solicitud. El solicitante vuelve a editar y enviar. Errores: los de startStoreApplicationReview y VALIDATION_ERROR (reasons: REQUIRED, TOO_MANY; reasons[i].message: REQUIRED, TOO_LONG; reasons[i].field: TOO_LONG).
+  """
+  requestStoreApplicationChanges(id: ID!, reasons: [StoreApplicationChangeReasonInput!]!): StoreApplicationReview!
+
+  """
+  Revisión (store_applications:review): IN_REVIEW → REJECTED con el motivo (obligatorio, hasta 1000 caracteres) y correo al solicitante. La solicitud se cierra: el correo puede empezar otra. Errores: los de startStoreApplicationReview y VALIDATION_ERROR (reason: REQUIRED, TOO_LONG).
+  """
+  rejectStoreApplication(id: ID!, reason: String!): StoreApplicationReview!
+
+  """
+  Revisión (store_applications:review): IN_REVIEW → APPROVED y alta de la tienda: una sucursal inactiva por sucursal de la solicitud, la cuenta OWNER del representante (sin contraseña: la elige con su invitación) con OWNS y WORKS_AT en cada una, y una invitación de 7 días por empleado, con sus correos. Idempotente: sobre una APPROVED retoma lo que falte (o devuelve el mismo resultado) sin duplicar. Un correo que falla no deshace la aprobación (notice EMAIL_DELIVERY_FAILED; se reintenta con npm run resend:store-invitations). Errores: los de startStoreApplicationReview y SERVICE_UNAVAILABLE (RBAC: Neo4j no disponible; la solicitud queda APPROVED con approval.complete false y volver a llamar la completa).
+  """
+  approveStoreApplication(id: ID!): StoreApprovalResult!
+
+  """
   Canjea un refresh token por una sesión nueva (permisos releídos de Neo4j) y otro refresh token. Público: no lleva Authorization. Un reintento con el mismo token dentro de la ventana de gracia devuelve el mismo resultado. Errores: INVALID_REFRESH_TOKEN, REFRESH_TOKEN_REUSED (borrar el token e ir al login), SERVICE_UNAVAILABLE (conservar el token y reintentar).
   """
   refreshToken(token: String!): AuthPayload!
@@ -1322,6 +1342,26 @@ type Query {
   storeApplicationStatus(token: String!): StoreApplication!
 
   """
+  Revisión (store_applications:review, solo ADMIN): la cola de solicitudes, la más antigua enviada primero. Sin status: todas menos DRAFT. search (máximo 100 caracteres) busca sin distinguir mayúsculas en el nombre comercial, la razón social, el RFC y el correo del solicitante. limit de 1 a 100. Errores: UNAUTHENTICATED, FORBIDDEN (PERMISSION_REQUIRED).
+  """
+  storeApplications(status: StoreApplicationStatus, search: String, limit: Int = 20, offset: Int = 0): StoreApplicationPage!
+
+  """
+  Revisión (store_applications:review): el detalle completo de una solicitud para decidir; CLABE y número de identificación solo con los últimos 4. Errores: APPLICATION_NOT_FOUND, UNAUTHENTICATED, FORBIDDEN.
+  """
+  storeApplication(id: ID!): StoreApplicationReview!
+
+  """
+  Revisión (store_applications:review): solicitudes que esperan una decisión (SUBMITTED e IN_REVIEW).
+  """
+  pendingStoreApplicationsCount: Int!
+
+  """
+  Revisión (store_applications:review): URL firmada de un documento cargado que vence en 5 minutos. Cada llamada queda registrada (quién, cuándo, qué documento) y emite STORE_APPLICATION_DOCUMENT_ACCESSED; abrir la URL enseguida y no guardarla. Errores: APPLICATION_NOT_FOUND, DOCUMENT_NOT_UPLOADED, SERVICE_UNAVAILABLE (STORE_APPLICATION_DOCUMENTS), UNAUTHENTICATED, FORBIDDEN.
+  """
+  storeApplicationDocumentUrl(id: ID!, kind: StoreApplicationDocumentKind!, branchIndex: Int): StoreApplicationDocumentUrl!
+
+  """
   Estado guardado de la cuenta de pagos de la sucursal, sin llamar a Stripe (funciona sin Stripe configurado). El OWNER de la sucursal o stores:manage. Errores: FORBIDDEN (STORE_NOT_ASSIGNED, PERMISSION_REQUIRED), NOT_FOUND (STORE).
   """
   storePaymentAccount(storeId: ID!): StorePaymentAccount!
@@ -1466,6 +1506,26 @@ type StoreApplicationAccess {
   expiresAt: DateTime!
 }
 
+"""Avance del alta de la tienda al aprobar."""
+type StoreApplicationApproval {
+  startedAt: DateTime!
+  completedAt: DateTime
+
+  """
+  False si el alta quedó a medias (p. ej. Neo4j no respondió): volver a llamar approveStoreApplication la completa.
+  """
+  complete: Boolean!
+
+  """Una sucursal por sucursal de la solicitud, en el mismo orden."""
+  storeIds: [ID!]!
+  ownerUserId: ID
+
+  """
+  True si el correo del representante ya tenía cuenta: no se creó otra ni se le cambió el rol; su invitación le sumará el rol OWNER y las sucursales al aceptarla.
+  """
+  ownerExistingAccount: Boolean!
+}
+
 type StoreApplicationBank {
   bankName: String
 
@@ -1511,6 +1571,26 @@ input StoreApplicationBranchInput {
   deliveryFee: Float
   freeDeliveryThreshold: Float
   sanitaryPermit: SanitaryPermitInput
+}
+
+type StoreApplicationChangeReason {
+  section: StoreApplicationReviewSection!
+
+  """
+  Ruta del campo, si aplica (p. ej. company.rfc, branches[0].phone, documents.ID_FRONT).
+  """
+  field: String
+  message: String!
+}
+
+input StoreApplicationChangeReasonInput {
+  section: StoreApplicationReviewSection!
+
+  """Ruta del campo, si aplica (hasta 200 caracteres)."""
+  field: String
+
+  """Qué cambiar (hasta 1000 caracteres). Se envía al solicitante."""
+  message: String!
 }
 
 type StoreApplicationCompany {
@@ -1621,6 +1701,12 @@ enum StoreApplicationDocumentStatus {
   UPLOADED
 }
 
+type StoreApplicationDocumentUrl {
+  """Firmada; vence en expiresAt (5 minutos). No guardarla ni registrarla."""
+  url: String!
+  expiresAt: DateTime!
+}
+
 type StoreApplicationEmployee {
   name: String
   email: String
@@ -1680,6 +1766,13 @@ input StoreApplicationInput {
   consents: StoreApplicationConsentsInput
 }
 
+type StoreApplicationPage {
+  items: [StoreApplicationSummary!]!
+
+  """Total con el mismo filtro (sin limit ni offset)."""
+  total: Int!
+}
+
 type StoreApplicationRepresentative {
   firstName: String
   lastName: String
@@ -1715,6 +1808,67 @@ input StoreApplicationRepresentativeInput {
   powerOfAttorney: PowerOfAttorneyInput
 }
 
+"""
+Detalle de una solicitud para el revisor. CLABE y número de identificación: solo los últimos 4 (más el banco de la CLABE).
+"""
+type StoreApplicationReview {
+  id: ID!
+  status: StoreApplicationStatus!
+  applicantEmail: String!
+  statusHistory: [StoreApplicationReviewStatusChange!]!
+  company: StoreApplicationCompany
+  legalRepresentative: StoreApplicationRepresentative
+  branches: [StoreApplicationBranch!]!
+  bank: StoreApplicationBank
+  employees: [StoreApplicationEmployee!]!
+  consents: [StoreApplicationConsent!]!
+
+  """Sin URL: pedirla con storeApplicationDocumentUrl."""
+  documents: [StoreApplicationDocumentSlot!]!
+
+  """Avisos para decidir (ver StoreApplicationWarning)."""
+  warnings: [StoreApplicationWarning!]!
+
+  """Quien la tomó con startStoreApplicationReview."""
+  reviewer: StoreApplicationReviewer
+
+  """Solo si se aprobó."""
+  approval: StoreApplicationApproval
+  submittedAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type StoreApplicationReviewer {
+  id: ID!
+  name: String
+}
+
+"""Sección de la solicitud a la que se refiere un motivo de cambio."""
+enum StoreApplicationReviewSection {
+  COMPANY
+  LEGAL_REPRESENTATIVE
+  BRANCHES
+  BANK
+  EMPLOYEES
+  DOCUMENTS
+  CONSENTS
+  OTHER
+}
+
+type StoreApplicationReviewStatusChange {
+  status: StoreApplicationStatus!
+  at: DateTime!
+  reason: String
+  reasons: [StoreApplicationChangeReason!]!
+
+  """
+  Quién hizo el cambio; null en los pasos del solicitante (no tiene cuenta).
+  """
+  actorId: ID
+  actorName: String
+}
+
 type StoreApplicationStartResult {
   """Siempre true: no revela nada del correo."""
   accepted: Boolean!
@@ -1733,10 +1887,29 @@ type StoreApplicationStatusChange {
   status: StoreApplicationStatus!
   at: DateTime!
 
-  """
-  Motivo del revisor (p. ej. qué cambiar); null en los pasos del solicitante.
-  """
+  """Motivo del rechazo (REJECTED); null en los demás pasos."""
   reason: String
+
+  """
+  Lo que el revisor pide cambiar (CHANGES_REQUESTED); vacío en los demás pasos.
+  """
+  reasons: [StoreApplicationChangeReason!]!
+}
+
+type StoreApplicationSummary {
+  id: ID!
+  status: StoreApplicationStatus!
+  applicantEmail: String!
+  tradeName: String
+  legalName: String
+  rfc: String
+  personType: PersonType
+  branchCount: Int!
+  employeeCount: Int!
+  reviewer: StoreApplicationReviewer
+  submittedAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
 }
 
 """Un campo del formulario de carga."""
@@ -1761,10 +1934,22 @@ type StoreApplicationUploadTicket {
 
 type StoreApplicationWarning {
   """
-  EMPLOYEE_BRANCHES_PRUNED: el empleado perdió índices de sucursales que ya no existen. DOCUMENTS_DROPPED: se borró un documento cargado cuyo espacio ya no existe (field: documents.INCORPORATION_DEED, documents.SANITARY_PERMIT[1]).
+  EMPLOYEE_BRANCHES_PRUNED: el empleado perdió índices de sucursales que ya no existen. DOCUMENTS_DROPPED: se borró un documento cargado cuyo espacio ya no existe (field: documents.INCORPORATION_DEED, documents.SANITARY_PERMIT[1]). Solo en la revisión (StoreApplicationReview): DOCUMENT_EXPIRED (la constancia fiscal ya tiene más de 90 días; field documents.TAX_STATUS_CERTIFICATE.issuedOn), APPLICANT_HAS_ACCOUNT (el correo del representante ya tiene cuenta: al aprobar no se crea otra), EMPLOYEE_HAS_ACCOUNT (employees[i].email ya tiene cuenta), RFC_ALREADY_APPROVED (otra solicitud aprobada tiene el mismo RFC).
   """
   code: String!
   field: String!
+}
+
+type StoreApprovalResult {
+  application: StoreApplicationReview!
+
+  """Sucursales creadas (inactivas), en el orden de las de la solicitud."""
+  storeIds: [ID!]!
+
+  """La cuenta del OWNER (nueva, o la que ya existía con ese correo)."""
+  ownerUserId: ID
+  provisioningComplete: Boolean!
+  notices: [StoreProvisioningNotice!]!
 }
 
 """
@@ -1840,6 +2025,17 @@ type StorePaymentOnboardingSession {
   clientSecret: String!
   publishableKey: String!
   expiresAt: DateTime!
+}
+
+type StoreProvisioningNotice {
+  """
+  OWNER_EXISTING_ACCOUNT / EMPLOYEE_EXISTING_ACCOUNT: el correo ya tenía cuenta; no se duplicó y la invitación le sumará el rol y las sucursales al aceptarla. EMAIL_DELIVERY_FAILED: no se pudo enviar su correo (se reintenta con npm run resend:store-invitations).
+  """
+  code: String!
+  email: String
+
+  """OWNER, MANAGER, STAFF o DELIVERY."""
+  role: String
 }
 
 input StoreUpdateInput {

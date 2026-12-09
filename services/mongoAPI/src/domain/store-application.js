@@ -571,7 +571,9 @@ export function applicationView(app, { warnings = [] } = {}) {
     status: app.status,
     applicantEmail: app.applicantEmail,
     editable: isEditableStatus(app.status),
-    statusHistory: (app.statusHistory ?? []).map(({ status, at, reason }) => ({ status, at, reason: reason ?? null })),
+    statusHistory: (app.statusHistory ?? []).map(({ status, at, reason, reasons }) => ({
+      status, at, reason: reason ?? null, reasons: (reasons ?? []).map(r => ({ section: r.section, field: r.field ?? null, message: r.message })),
+    })),
     company: app.company ?? null,
     legalRepresentative: rep ? {
       ...rep,
