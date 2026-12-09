@@ -756,6 +756,21 @@ type Mutation {
   Adds this user's shopping-list lines for one selected store in a single operation; another store's lines are left out.
   """
   addShoppingListToCart(listId: ID!, storeId: ID!): Cart!
+
+  """
+  Solo el OWNER de la sucursal (ni ADMIN): crea su cuenta conectada si aún no existe (una por sucursal) y abre una sesión de los componentes incrustados. Errores: FORBIDDEN (STORE_NOT_ASSIGNED), NOT_FOUND (STORE), PAYMENT_ACCOUNT_OWNER_CHANGED, SERVICE_UNAVAILABLE (PAYMENTS: Stripe no configurado o no responde; reintentar).
+  """
+  createStorePaymentOnboardingSession(storeId: ID!): StorePaymentOnboardingSession!
+
+  """
+  Solo el OWNER de la sucursal: liga al panel Express de su cuenta. Errores: FORBIDDEN (STORE_NOT_ASSIGNED), NOT_FOUND (STORE), PAYMENT_ACCOUNT_REQUIRED (aún sin cuenta), PAYMENT_ACCOUNT_OWNER_CHANGED, SERVICE_UNAVAILABLE (PAYMENTS).
+  """
+  createStorePaymentDashboardLink(storeId: ID!): PaymentDashboardLink!
+
+  """
+  Relee la cuenta en Stripe y guarda su estado (sin cuenta, devuelve el estado guardado). El OWNER de la sucursal o stores:manage. Errores: FORBIDDEN (STORE_NOT_ASSIGNED, PERMISSION_REQUIRED), NOT_FOUND (STORE), SERVICE_UNAVAILABLE (PAYMENTS).
+  """
+  refreshStorePaymentAccount(storeId: ID!): StorePaymentAccount!
 }
 
 type Order {
@@ -982,6 +997,21 @@ input PackageUpdateInput {
 """Resultado neutral de una solicitud de recuperación de contraseña."""
 type PasswordRecoveryRequestResult {
   accepted: Boolean!
+}
+
+"""Estado de una capacidad de la cuenta de pagos en Stripe."""
+enum PaymentCapabilityStatus {
+  ACTIVE
+  PENDING
+  RESTRICTED
+  REJECTED
+  UNSUPPORTED
+}
+
+"""Liga de un solo uso al panel Express de Stripe de la cuenta."""
+type PaymentDashboardLink {
+  url: String!
+  expiresAt: DateTime!
 }
 
 """FISICA: persona física (RFC de 13). MORAL: persona moral (RFC de 12)."""
@@ -1290,6 +1320,11 @@ type Query {
   Público (sin sesión): la solicitud de alta de tienda del token, con su historial y los datos sensibles enmascarados. Errores: APPLICATION_TOKEN_INVALID, RATE_LIMITED.
   """
   storeApplicationStatus(token: String!): StoreApplication!
+
+  """
+  Estado guardado de la cuenta de pagos de la sucursal, sin llamar a Stripe (funciona sin Stripe configurado). El OWNER de la sucursal o stores:manage. Errores: FORBIDDEN (STORE_NOT_ASSIGNED, PERMISSION_REQUIRED), NOT_FOUND (STORE).
+  """
+  storePaymentAccount(storeId: ID!): StorePaymentAccount!
 }
 
 input QuoteInput {
@@ -1760,6 +1795,51 @@ input StoreInput {
   deliveryFee: Float = 0
   freeDeliveryThreshold: Float
   pickupConfig: PickupConfigInput
+}
+
+"""
+Estado guardado de la cuenta de pagos de una sucursal (se actualiza con los webhooks de Stripe o con refreshStorePaymentAccount).
+"""
+type StorePaymentAccount {
+  storeId: ID!
+
+  """
+  La sucursal ya tiene cuenta conectada en Stripe (en el modo actual: pruebas o producción).
+  """
+  connected: Boolean!
+
+  """
+  Recibir transferencias en su saldo de Stripe (stripe_balance.stripe_transfers). null sin cuenta.
+  """
+  transfersStatus: PaymentCapabilityStatus
+
+  """
+  Retirar su saldo a su banco (stripe_balance.payouts). null sin cuenta o si Stripe aún no lo informa.
+  """
+  payoutsStatus: PaymentCapabilityStatus
+
+  """
+  Stripe pide datos ahora (currently_due o past_due): conviene volver al onboarding.
+  """
+  requirementsDue: Boolean!
+
+  """
+  Puede recibir pagos con tarjeta: pagos configurados, transferencias activas y la cuenta abierta.
+  """
+  cardPaymentsEnabled: Boolean!
+
+  """Última lectura de la cuenta en Stripe."""
+  syncedAt: DateTime
+}
+
+"""
+Sesión de los componentes incrustados de Stripe Connect (onboarding, avisos, cuenta, retiros y pagos).
+"""
+type StorePaymentOnboardingSession {
+  """Secreto de la sesión para Connect.js; no se guarda ni se registra."""
+  clientSecret: String!
+  publishableKey: String!
+  expiresAt: DateTime!
 }
 
 input StoreUpdateInput {

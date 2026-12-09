@@ -61,6 +61,15 @@ services:
       # STORE_APPLICATION_ALLOW_DEV_KEY aquí. Cambiarla deja ilegibles los datos ya cifrados.
       - key: STORE_APPLICATION_ENCRYPTION_KEY
         sync: false
+      # Stripe Connect (README, "Pagos con Stripe Connect"). Sin SECRET_STRIPE_KEY el servicio arranca y los pagos
+      # responden SERVICE_UNAVAILABLE. La publicable, del mismo modo (test/live) que la secreta. El secreto de firma es
+      # el del destino de eventos "thin" que apunta a https://<api>/webhooks/stripe/accounts.
+      - key: SECRET_STRIPE_KEY
+        sync: false
+      - key: PUBLISHABLE_STRIPE_KEY
+        sync: false
+      - key: STRIPE_ACCOUNTS_WEBHOOK_SECRET
+        sync: false
       # Auditoría desactivada por defecto (no hace falta ScyllaDB). Para activarla: AUDIT_ENABLED=true y,
       # en el panel de Render, RABBITMQ_URL y SCYLLA_HOST/PORT/USERNAME/PASSWORD/KEYSPACE/TLS.
       # El centro de datos se detecta; SCYLLADB_* permanece como alias compatible (ver README).

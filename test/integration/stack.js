@@ -122,7 +122,8 @@ export function loadConfig() {
     credentials.neo4j.user, credentials.neo4j.password, credentials.rabbitmq.user, credentials.rabbitmq.password,
   ];
   const config = {
-    ports: { gateway: int(env.IT_GATEWAY_PORT, 5000), mongo: int(env.IT_MONGOAPI_PORT, 5001), audit: int(env.IT_AUDITAPI_PORT, 5003) },
+    // webhooks: receptor de Stripe de mongoAPI (no arranca sin Stripe: el gateway de pruebas responde 503).
+    ports: { gateway: int(env.IT_GATEWAY_PORT, 5000), mongo: int(env.IT_MONGOAPI_PORT, 5001), audit: int(env.IT_AUDITAPI_PORT, 5003), webhooks: int(env.IT_WEBHOOKS_PORT, 5002) },
     db: 'pickaroodb_it',
     devDb: 'pickaroodb',
     devGatewayUrl: 'http://localhost:4000/',
@@ -147,7 +148,7 @@ export function loadConfig() {
     logFile: path.join(os.tmpdir(), `pickaroo-it-${Date.now()}.log`),
     jtiFile: path.join(os.tmpdir(), `pickaroo-it-${Date.now()}.jti`),
   };
-  if ([4000, 4001, 4003].some(p => Object.values(config.ports).includes(p))) throw new Error('Los puertos de prueba no pueden ser los del dev (4000, 4001, 4003).');
+  if ([4000, 4001, 4002, 4003].some(p => Object.values(config.ports).includes(p))) throw new Error('Los puertos de prueba no pueden ser los del dev (4000, 4001, 4002, 4003).');
   if (config.redisDb === 0) throw new Error('La base lógica de Redis de las pruebas no puede ser la del dev (0).');
   config.redisUrl = `redis://${encodeURIComponent(credentials.redis.user)}:${encodeURIComponent(credentials.redis.password)}@localhost:6379/${config.redisDb}`;
   config.gatewayUrl = `http://localhost:${config.ports.gateway}/`;
@@ -368,16 +369,19 @@ export async function cleanup(config) {
 // ---------- Procesos hijos ----------
 // dotenv no pisa variables ya definidas; DOTENV_CONFIG_PATH apunta a un archivo
 // inexistente para que mongoAPI y el gateway no lean los .env del dev. Sin CLOUDINARY_*: las
-// pruebas nunca suben archivos a una nube real (la carga de documentos queda desactivada).
+// pruebas nunca suben archivos a una nube real (la carga de documentos queda desactivada). Sin
+// STRIPE_*, *_STRIPE_KEY ni WEBHOOKS_*: nunca llaman a Stripe (los pagos quedan desactivados) ni reenvían
+// webhooks al receptor del dev.
 export function childEnv(config, extra) {
   const base = { ...env };
-  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_|STORE_APPLICATION_|CLOUDINARY_)/.test(k)) delete base[k];
+  for (const k of Object.keys(base)) if (/^(SEED_|CACHE_|MONGODB_|NEO4J_|REDIS_|REFRESH_|DRIVER_|RABBITMQ_|SCYLLA(DB)?_|JWT_|PORT_|IT_|STORE_APPLICATION_|CLOUDINARY_|STRIPE_|SECRET_STRIPE_|PUBLISHABLE_STRIPE_|WEBHOOKS_)/.test(k)) delete base[k];
   return {
     ...base,
     DOTENV_CONFIG_PATH: path.join(os.tmpdir(), 'pickaroo-it-no-dotenv'),
     PORT_GATEWAY: String(config.ports.gateway),
     PORT_CAMPAMENTOS: String(config.ports.mongo),
     PORT_AUDITORIA: String(config.ports.audit),
+    PORT_WEBHOOKS: String(config.ports.webhooks),
     JWT_SECRET: config.jwtSecret,
     JWT_TTL_SECONDS: '3600',
     // Corto a propósito: la prueba de vencimiento espera a que caduque (refresh.test.js).

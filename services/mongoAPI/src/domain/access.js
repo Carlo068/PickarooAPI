@@ -125,6 +125,15 @@ export function storeManagementDenial(access, storeId) {
   return { reason: 'PERMISSION_REQUIRED', permission: P.STORES_MANAGE };
 }
 
+// Onboarding y panel de la cuenta de pagos (Stripe) de una sucursal: SOLO su OWNER. Ni ADMIN:
+// dan acceso a la identidad y a los datos bancarios del negocio. Quien no es el dueño de esa
+// sucursal recibe STORE_NOT_ASSIGNED. El estado lo consultan además quienes tienen
+// stores:manage (storeManagementDenial).
+export function storePaymentOwnerDenial(access, storeId) {
+  if (access?.role === 'OWNER' && storeId != null && (access.ownedStoreIds ?? []).map(String).includes(String(storeId))) return null;
+  return { reason: 'STORE_NOT_ASSIGNED', storeId: storeId == null ? null : String(storeId) };
+}
+
 // ------------------------------------------------------------
 // Marketplace: cada sucursal es un negocio con su catálogo y su stock
 //
