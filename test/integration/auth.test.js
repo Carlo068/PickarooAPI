@@ -25,7 +25,7 @@ const EXPECTED = {
   },
   ADMIN: {
     permissions: ['audit:view', 'catalog:manage', 'orders:deliver', 'orders:prepare', 'reports:view', 'scope:all_stores', 'staff:manage', 'stock:manage', 'store_applications:review', 'stores:manage', 'users:manage'],
-    menu: [...CUSTOMER_MENU, 'sucursal:pedidos-sucursal,inventario,sucursales-owner,personal', 'reparto:entregas', 'administracion:productos,reportes,sucursales,usuarios,auditoria,solicitudes-tiendas'],
+    menu: [...CUSTOMER_MENU, 'sucursal:pedidos-sucursal,inventario,sucursales-owner,personal,pagos', 'reparto:entregas', 'administracion:productos,reportes,sucursales,usuarios,auditoria,solicitudes-tiendas'],
   },
 };
 

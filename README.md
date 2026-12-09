@@ -587,7 +587,7 @@ Además `unique_permission_name` (`Permission.name`) y `unique_store_id` (`Store
 |---|---|---|
 | `/catalogo`, `/carrito`, `/mis-pedidos`, `/mis-listas` | `CUSTOMER` | todos |
 | `/sucursal/pedidos`, `/sucursal/inventario` | `STAFF` | `MANAGER`, `OWNER`, `ADMIN` |
-| `/sucursal/sucursales`, `/sucursal/personal` | `OWNER` | `ADMIN` |
+| `/sucursal/sucursales`, `/sucursal/personal`, `/sucursal/pagos` | `OWNER` | `ADMIN` |
 | `/admin/catalogo`, `/admin/reportes` | `MANAGER` | `OWNER`, `ADMIN` |
 | `/admin/sucursales`, `/admin/usuarios`, `/admin/auditoria`, `/admin/solicitudes` | `ADMIN` | — |
 | `/reparto/entregas` | `DELIVERY` y `ADMIN` | — (`ADMIN` no hereda de `DELIVERY`, por eso lleva su propia arista) |

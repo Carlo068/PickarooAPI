@@ -65,6 +65,7 @@ export const MENU_CATALOG = [
     { id: 'inventario', title: 'Inventario', order: 2, path: '/sucursal/inventario', roles: ['STAFF'] },
     { id: 'sucursales-owner', title: 'Sucursales', order: 3, path: '/sucursal/sucursales', roles: ['OWNER'] },
     { id: 'personal', title: 'Mi personal', order: 4, path: '/sucursal/personal', roles: ['OWNER'] },
+    { id: 'pagos', title: 'Pagos', order: 5, path: '/sucursal/pagos', roles: ['OWNER'] },
   ] },
   { id: 'reparto', title: 'Reparto', order: 3, roles: ['DELIVERY', 'ADMIN'], children: [
     { id: 'entregas', title: 'Entregas', order: 1, path: '/reparto/entregas', roles: ['DELIVERY', 'ADMIN'] },
@@ -93,6 +94,7 @@ export const ROUTE_CATALOG = [
   { path: '/sucursal/inventario', roles: ['STAFF'] },
   { path: '/sucursal/sucursales', roles: ['OWNER'] },
   { path: '/sucursal/personal', roles: ['OWNER'] },
+  { path: '/sucursal/pagos', roles: ['OWNER'] },
   { path: '/reparto/entregas', roles: ['DELIVERY', 'ADMIN'] },
   { path: '/admin/catalogo', roles: ['MANAGER'] },
   { path: '/admin/reportes', roles: ['MANAGER'] },

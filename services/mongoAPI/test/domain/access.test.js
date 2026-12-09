@@ -111,7 +111,7 @@ describe('permisos efectivos por rol (herencia)', () => {
 describe('menú por rol', () => {
   const tienda = { id: 'tienda', children: ['catalogo', 'carrito', 'mis-pedidos', 'mis-listas'] };
   const sucursal = { id: 'sucursal', children: ['pedidos-sucursal', 'inventario'] };
-  const ownerSucursal = { id: 'sucursal', children: ['pedidos-sucursal', 'inventario', 'sucursales-owner', 'personal'] };
+  const ownerSucursal = { id: 'sucursal', children: ['pedidos-sucursal', 'inventario', 'sucursales-owner', 'personal', 'pagos'] };
   const reparto = { id: 'reparto', children: ['entregas'] };
 
   test('CUSTOMER: solo Tienda', () => {
@@ -126,7 +126,7 @@ describe('menú por rol', () => {
   test('MANAGER: Tienda, Sucursal y Administración (solo productos y reportes); sin Reparto', () => {
     assert.deepEqual(menuFor('MANAGER'), [tienda, sucursal, { id: 'administracion', children: ['productos', 'reportes'] }]);
   });
-  test('OWNER: herramientas de tienda propia, incluido Sucursales y Mi personal', () => {
+  test('OWNER: herramientas de tienda propia, incluido Sucursales, Mi personal y Pagos', () => {
     assert.deepEqual(menuFor('OWNER'), [tienda, ownerSucursal, { id: 'administracion', children: ['productos', 'reportes'] }]);
   });
   test('ADMIN: todo', () => {
@@ -214,7 +214,7 @@ describe('rutas (CAN_ACCESS) por rol', () => {
     assert.deepEqual(Object.fromEntries(ROUTE_CATALOG.map(r => [r.path, r.roles])), {
       '/catalogo': ['CUSTOMER'], '/carrito': ['CUSTOMER'], '/mis-pedidos': ['CUSTOMER'], '/mis-listas': ['CUSTOMER'],
       '/sucursal/pedidos': ['STAFF'], '/sucursal/inventario': ['STAFF'],
-      '/sucursal/sucursales': ['OWNER'], '/sucursal/personal': ['OWNER'],
+      '/sucursal/sucursales': ['OWNER'], '/sucursal/personal': ['OWNER'], '/sucursal/pagos': ['OWNER'],
       '/reparto/entregas': ['DELIVERY', 'ADMIN'],
       '/admin/catalogo': ['MANAGER'], '/admin/reportes': ['MANAGER'],
       '/admin/sucursales': ['ADMIN'], '/admin/usuarios': ['ADMIN'], '/admin/auditoria': ['ADMIN'], '/admin/solicitudes': ['ADMIN'],
@@ -225,7 +225,7 @@ describe('rutas (CAN_ACCESS) por rol', () => {
     const CUSTOMER = ['/catalogo', '/carrito', '/mis-pedidos', '/mis-listas'];
     const STAFF = ['/sucursal/pedidos', '/sucursal/inventario'];
     const MANAGER = ['/admin/catalogo', '/admin/reportes'];
-    const OWNER = [...CUSTOMER, ...STAFF, '/sucursal/sucursales', '/sucursal/personal', ...MANAGER];
+    const OWNER = [...CUSTOMER, ...STAFF, '/sucursal/sucursales', '/sucursal/personal', '/sucursal/pagos', ...MANAGER];
     assert.deepEqual(reachable('CUSTOMER'), CUSTOMER);
     assert.deepEqual(reachable('STAFF'), [...CUSTOMER, ...STAFF]);
     assert.deepEqual(reachable('DELIVERY'), [...CUSTOMER, '/reparto/entregas']);
